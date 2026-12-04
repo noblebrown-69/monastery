@@ -2884,6 +2884,29 @@ void MonasteryFrame::runSelfTestMode()
             "  execCommand('undo');"
             "  const topTagsUndo = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
             "  const undoStructOneStep = (ed.innerText === origText) && (topTagsUndo === topTagsBefore);"
+            "  const mkMany = function(n) { const arr = []; for (let i = 0; i < n; i++) arr.push('<p>item foo ' + i + '</p>'); return arr.join(''); };"
+            "  setContent(mkMany(1500));"
+            "  const ra1500 = replaceAllText('foo', 'bar', false);"
+            "  const ra1500ReplacedAll = (ra1500.replaced === 1500) && (ed.textContent.indexOf('foo') < 0);"
+            "  execCommand('undo');"
+            "  const ra1500UndoneAll = (ed.textContent.indexOf('bar') < 0) && (ed.textContent.indexOf('foo') >= 0);"
+            "  setContent(mkMany(2500));"
+            "  const t2500Start = performance.now();"
+            "  const ra2500 = replaceAllText('foo', 'baz', false);"
+            "  const ra2500Ms = performance.now() - t2500Start;"
+            "  const ra2500ReplacedAll = (ra2500.replaced === 2500) && (ed.textContent.indexOf('foo') < 0);"
+            "  execCommand('undo');"
+            "  const ra2500UndoneAll = (ed.textContent.indexOf('baz') < 0) && (ed.textContent.indexOf('foo') >= 0);"
+            "  setContent('<p>one foo two foo three foo</p>');"
+            "  const raLater = replaceAllText('foo', 'zap', false);"
+            "  const pLater = ed.querySelector('p');"
+            "  const rLater = document.createRange(); rLater.selectNodeContents(pLater); rLater.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(rLater);"
+            "  execCommand('insertText', ' TAIL');"
+            "  execCommand('undo');"
+            "  const afterUndoTail = (ed.textContent.indexOf('TAIL') < 0) && (ed.textContent.indexOf('zap') >= 0);"
+            "  execCommand('undo');"
+            "  const afterUndoGroupPostEdit = (ed.textContent.indexOf('zap') < 0) && (ed.textContent.indexOf('foo') >= 0);"
             "  setContent('<p>hello <b>world</b> again</p>');"
             "  const crossFind = findAndSelect('hello world', false, false);"
             "  const crossRep = replaceCurrent('hello world', 'greetings', false);"
@@ -2995,6 +3018,9 @@ void MonasteryFrame::runSelfTestMode()
             "           topTagsBefore: topTagsBefore, topTagsAfter: topTagsAfter,"
             "           structReplacedAll: structReplacedAll, nestedListIntact: nestedListIntact,"
             "           tableIntact: tableIntact, checklistIntact: checklistIntact, undoStructOneStep: undoStructOneStep,"
+            "           ra1500ReplacedAll: ra1500ReplacedAll, ra1500UndoneAll: ra1500UndoneAll,"
+            "           ra2500ReplacedAll: ra2500ReplacedAll, ra2500UndoneAll: ra2500UndoneAll, ra2500Ms: ra2500Ms,"
+            "           afterUndoTail: afterUndoTail, afterUndoGroupPostEdit: afterUndoGroupPostEdit,"
             "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
             "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
             "           crossParaTotal: crossParaFind.total,"
@@ -3048,6 +3074,16 @@ void MonasteryFrame::runSelfTestMode()
                     && m.value(QStringLiteral("checklistIntact")).toBool());
                 chk("selftest_replace_all_struct_undo_one",
                     m.value(QStringLiteral("undoStructOneStep")).toBool());
+                chk("selftest_replace_all_1500_undo",
+                    m.value(QStringLiteral("ra1500ReplacedAll")).toBool()
+                    && m.value(QStringLiteral("ra1500UndoneAll")).toBool());
+                chk("selftest_replace_all_2500_undo_fast",
+                    m.value(QStringLiteral("ra2500ReplacedAll")).toBool()
+                    && m.value(QStringLiteral("ra2500UndoneAll")).toBool()
+                    && m.value(QStringLiteral("ra2500Ms")).toDouble() < 500.0);
+                chk("selftest_replace_all_undo_after_later_edit",
+                    m.value(QStringLiteral("afterUndoTail")).toBool()
+                    && m.value(QStringLiteral("afterUndoGroupPostEdit")).toBool());
                 chk("selftest_find_cross_node",
                     m.value(QStringLiteral("crossFindTotal")).toInt() == 1
                     && m.value(QStringLiteral("crossRepCount")).toInt() == 1
