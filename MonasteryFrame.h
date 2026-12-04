@@ -14,6 +14,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QActionGroup>
+#include <QTemporaryDir>
+#include <memory>
 #include "Theme.h"
 
 class MonasteryEditor;
@@ -130,6 +132,7 @@ private:
     QTimer *m_autoSaveTimer;
     QTimer *m_wordCountPollTimer;
     bool m_narrowMargins = false;
+    std::unique_ptr<QTemporaryDir> m_tempDocsDir;
     QString m_docsDir;
     QString m_currentFilePath;
     QRect m_normalGeometry;

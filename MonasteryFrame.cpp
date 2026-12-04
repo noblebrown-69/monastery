@@ -882,8 +882,24 @@ QString MonasteryFrame::getRealAppDir() {
 }
 
 void MonasteryFrame::createDocsFolder() {
+    const QStringList args = QCoreApplication::arguments();
+    const bool isolatedMode = args.contains(QStringLiteral("--self-test"))
+                              || args.contains(QStringLiteral("--bench"));
     const QString envDocs = QString::fromLocal8Bit(qgetenv("MONASTERY_DOCS_DIR")).trimmed();
-    m_docsDir = envDocs.isEmpty() ? (getRealAppDir() + "/Docs") : envDocs;
+    if (!envDocs.isEmpty()) {
+        m_docsDir = envDocs;
+    } else if (isolatedMode) {
+        m_tempDocsDir = std::make_unique<QTemporaryDir>(
+            QDir::tempPath() + QStringLiteral("/monastery-isolated-docs-XXXXXX"));
+        if (m_tempDocsDir->isValid()) {
+            m_docsDir = m_tempDocsDir->path();
+        } else {
+            m_docsDir = QDir::tempPath() + QStringLiteral("/monastery-isolated-docs-")
+                        + QString::number(QCoreApplication::applicationPid());
+        }
+    } else {
+        m_docsDir = getRealAppDir() + QStringLiteral("/Docs");
+    }
     QDir().mkpath(m_docsDir);
 }
 
