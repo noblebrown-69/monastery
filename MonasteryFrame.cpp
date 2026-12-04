@@ -2978,7 +2978,15 @@ void MonasteryFrame::runSelfTestMode()
             "  ls.removeAllRanges(); ls.addRange(cr);"
             "  const chkStyleRes = applyBlockStyle('h2');"
             "  const chkNoHeading = !chkStyleRes && !ed.querySelector('h2') && ed.querySelectorAll('ul.checklist li.task input[type=checkbox]').length === 1;"
+            "  setContent('<p>Input event probe</p>');"
+            "  const cleanBeforeInput = !window.monasteryDirty;"
+            "  const revBeforeInput = window._monasteryRev || 0;"
+            "  ed.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true }));"
+            "  const cleanAfterArrow = !window.monasteryDirty && (window._monasteryRev || 0) === revBeforeInput;"
+            "  ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));"
+            "  const dirtyAfterInputEvent = !!window.monasteryDirty && (window._monasteryRev || 0) > revBeforeInput;"
             "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
+            "           cleanBeforeInput: cleanBeforeInput, cleanAfterArrow: cleanAfterArrow, dirtyAfterInputEvent: dirtyAfterInputEvent,"
             "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
             "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist,"
             "           findCount: f1.total, r1Replaced: r1.replaced, afterR1HasBaz: afterR1.indexOf('baz') >= 0,"
@@ -3070,6 +3078,9 @@ void MonasteryFrame::runSelfTestMode()
                                                && m.value(QStringLiteral("styleP")).toBool());
                 chk("selftest_styles_noop_in_lists", m.value(QStringLiteral("liNoHeading")).toBool()
                                                      && m.value(QStringLiteral("chkNoHeading")).toBool());
+                chk("selftest_input_event_dirty", m.value(QStringLiteral("cleanBeforeInput")).toBool()
+                                                  && m.value(QStringLiteral("cleanAfterArrow")).toBool()
+                                                  && m.value(QStringLiteral("dirtyAfterInputEvent")).toBool());
 
                 // Verify markDirty -> title '*', then markClean -> no '*'
                 guard->m_editor->markDirty();
@@ -3093,9 +3104,28 @@ void MonasteryFrame::runSelfTestMode()
                 QFile::remove(tmpNamed);
                 chk("selftest_named_no_clobber", seeded && refusedTrunc && after == origBody);
 
-                guard->m_listenQuitArmed = true;
-                listenLog("health", ok ? QStringLiteral("ok") : QStringLiteral("fail"));
-                QCoreApplication::exit(ok ? 0 : 1);
+                // End-to-end real InputEvent -> JS 'input' listener -> C++ pollEditorState() -> dirtyChanged -> title '*'
+                guard->m_editor->markClean();
+                guard->updateTitleBar();
+                const bool cleanBeforeRealInput = !guard->m_editor->isDirty()
+                                                  && !guard->windowTitle().endsWith(QLatin1String(" *"));
+                guard->m_editor->webView()->page()->runJavaScript(QStringLiteral(
+                    "(function(){ const ed = document.getElementById('editor');"
+                    " if (ed) ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' })); })()"));
+                QTimer::singleShot(1900, guard, [guard, ok, cleanBeforeRealInput]() {
+                    if (!guard)
+                        return;
+                    bool finalOk = ok;
+                    const bool qtDirty = cleanBeforeRealInput
+                                         && guard->m_editor->isDirty()
+                                         && guard->windowTitle().endsWith(QLatin1String(" *"));
+                    listenLog("selftest_input_event_qt_dirty", qtDirty ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+                    if (!qtDirty)
+                        finalOk = false;
+                    guard->m_listenQuitArmed = true;
+                    listenLog("health", finalOk ? QStringLiteral("ok") : QStringLiteral("fail"));
+                    QCoreApplication::exit(finalOk ? 0 : 1);
+                });
             });
     });
 }
