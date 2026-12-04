@@ -470,6 +470,78 @@ void MonasteryEditor::applyFontFamily(const QString &name)
     markDirty();
 }
 
+void MonasteryEditor::findText(const QString &needle, bool backward, bool matchCase,
+                               const std::function<void(bool found, int index, int total)> &callback)
+{
+    if (!m_isLoaded || needle.isEmpty()) {
+        if (callback) callback(false, 0, 0);
+        return;
+    }
+    const QString js = QStringLiteral("typeof findAndSelect==='function'?findAndSelect(%1,%2,%3):{found:false,index:0,total:0}")
+        .arg(jsStringLiteral(needle),
+             backward ? QStringLiteral("true") : QStringLiteral("false"),
+             matchCase ? QStringLiteral("true") : QStringLiteral("false"));
+    m_webView->page()->runJavaScript(
+        js,
+        [callback, guard = QPointer<MonasteryEditor>(this)](const QVariant &v) {
+            if (!guard) return;
+            const QVariantMap m = v.toMap();
+            if (callback)
+                callback(m.value(QStringLiteral("found")).toBool(),
+                         m.value(QStringLiteral("index")).toInt(),
+                         m.value(QStringLiteral("total")).toInt());
+        });
+}
+
+void MonasteryEditor::replaceCurrent(const QString &needle, const QString &replacement, bool matchCase,
+                                     const std::function<void(int replaced, int remaining, int index)> &callback)
+{
+    if (!m_isLoaded || needle.isEmpty()) {
+        if (callback) callback(0, 0, 0);
+        return;
+    }
+    const QString js = QStringLiteral("typeof replaceCurrent==='function'?replaceCurrent(%1,%2,%3):{replaced:0,remaining:0,index:0}")
+        .arg(jsStringLiteral(needle),
+             jsStringLiteral(replacement),
+             matchCase ? QStringLiteral("true") : QStringLiteral("false"));
+    m_webView->page()->runJavaScript(
+        js,
+        [this, callback, guard = QPointer<MonasteryEditor>(this)](const QVariant &v) {
+            if (!guard) return;
+            const QVariantMap m = v.toMap();
+            const int rep = m.value(QStringLiteral("replaced")).toInt();
+            if (rep > 0)
+                markDirty();
+            if (callback)
+                callback(rep,
+                         m.value(QStringLiteral("remaining")).toInt(),
+                         m.value(QStringLiteral("index")).toInt());
+        });
+}
+
+void MonasteryEditor::replaceAll(const QString &needle, const QString &replacement, bool matchCase,
+                                 const std::function<void(int replaced)> &callback)
+{
+    if (!m_isLoaded || needle.isEmpty()) {
+        if (callback) callback(0);
+        return;
+    }
+    const QString js = QStringLiteral("typeof replaceAllText==='function'?replaceAllText(%1,%2,%3):{replaced:0}")
+        .arg(jsStringLiteral(needle),
+             jsStringLiteral(replacement),
+             matchCase ? QStringLiteral("true") : QStringLiteral("false"));
+    m_webView->page()->runJavaScript(
+        js,
+        [this, callback, guard = QPointer<MonasteryEditor>(this)](const QVariant &v) {
+            if (!guard) return;
+            const int rep = v.toMap().value(QStringLiteral("replaced")).toInt();
+            if (rep > 0)
+                markDirty();
+            if (callback)
+                callback(rep);
+        });
+}
+
 void MonasteryEditor::refreshHighlighter()
 {
     // Re-assert Qt WebEngine profile spellcheck (contenteditable has spellcheck="true").

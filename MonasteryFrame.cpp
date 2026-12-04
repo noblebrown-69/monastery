@@ -44,6 +44,7 @@
 #include <QEventLoop>
 #include <QDialog>
 #include <QLineEdit>
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QStringConverter>
 #include <QSettings>
@@ -614,6 +615,7 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     editMenu->addAction(m_pasteAction);
     editMenu->addSeparator();
     editMenu->addAction(m_findAction);
+    editMenu->addAction(m_replaceAction);
     editMenu->addSeparator();
     editMenu->addAction(m_pageBreakAction);
     editMenu->addAction(m_checklistAction);
@@ -971,6 +973,12 @@ void MonasteryFrame::createActions() {
     m_findAction->setShortcutContext(Qt::ApplicationShortcut);
     connect(m_findAction, &QAction::triggered, this, &MonasteryFrame::onFind);
     addAction(m_findAction);
+
+    m_replaceAction = new QAction("Find && &Replace...", this);
+    m_replaceAction->setShortcut(QKeySequence("Ctrl+H"));
+    m_replaceAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_replaceAction, &QAction::triggered, this, &MonasteryFrame::onReplace);
+    addAction(m_replaceAction);
 
     m_focusModeAction = new QAction("&Focus Mode", this);
     m_focusModeAction->setCheckable(true);
@@ -1863,59 +1871,126 @@ void MonasteryFrame::setupFindDialog() {
         return;
 
     m_findDialog = new QDialog(this);
-    m_findDialog->setWindowTitle("Find");
+    m_findDialog->setWindowTitle("Find & Replace");
     m_findDialog->setModal(false);
+    m_findDialog->setMinimumWidth(380);
     QVBoxLayout *layout = new QVBoxLayout(m_findDialog);
-    QLabel *label = new QLabel("Find:");
+
+    QHBoxLayout *findRow = new QHBoxLayout;
+    QLabel *findLabel = new QLabel("Find:");
+    findLabel->setMinimumWidth(62);
     m_findEdit = new QLineEdit(m_findDialog);
-    layout->addWidget(label);
-    layout->addWidget(m_findEdit);
+    findRow->addWidget(findLabel);
+    findRow->addWidget(m_findEdit, 1);
+    layout->addLayout(findRow);
+
+    m_replaceRow = new QWidget(m_findDialog);
+    QHBoxLayout *repLayout = new QHBoxLayout(m_replaceRow);
+    repLayout->setContentsMargins(0, 0, 0, 0);
+    QLabel *repLabel = new QLabel("Replace:");
+    repLabel->setMinimumWidth(62);
+    m_replaceEdit = new QLineEdit(m_replaceRow);
+    repLayout->addWidget(repLabel);
+    repLayout->addWidget(m_replaceEdit, 1);
+    layout->addWidget(m_replaceRow);
+
+    QHBoxLayout *optRow = new QHBoxLayout;
+    m_findCaseCheck = new QCheckBox("Match case", m_findDialog);
+    m_findStatusLabel = new QLabel(QString(), m_findDialog);
+    m_findStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    optRow->addWidget(m_findCaseCheck);
+    optRow->addStretch();
+    optRow->addWidget(m_findStatusLabel);
+    layout->addLayout(optRow);
 
     QHBoxLayout *buttons = new QHBoxLayout;
-    QPushButton *nextBtn = new QPushButton("Next");
     QPushButton *prevBtn = new QPushButton("Previous");
+    QPushButton *nextBtn = new QPushButton("Next");
+    m_replaceBtn = new QPushButton("Replace");
+    m_replaceAllBtn = new QPushButton("Replace All");
     QPushButton *closeBtn = new QPushButton("Close");
     buttons->addWidget(prevBtn);
     buttons->addWidget(nextBtn);
+    buttons->addWidget(m_replaceBtn);
+    buttons->addWidget(m_replaceAllBtn);
     buttons->addWidget(closeBtn);
     layout->addLayout(buttons);
 
     connect(nextBtn, &QPushButton::clicked, this, &MonasteryFrame::onFindNext);
     connect(prevBtn, &QPushButton::clicked, this, &MonasteryFrame::onFindPrevious);
+    connect(m_replaceBtn, &QPushButton::clicked, this, &MonasteryFrame::onReplaceCurrent);
+    connect(m_replaceAllBtn, &QPushButton::clicked, this, &MonasteryFrame::onReplaceAll);
     connect(closeBtn, &QPushButton::clicked, m_findDialog, &QDialog::hide);
     connect(m_findEdit, &QLineEdit::returnPressed, this, &MonasteryFrame::onFindNext);
+    connect(m_replaceEdit, &QLineEdit::returnPressed, this, &MonasteryFrame::onReplaceCurrent);
 }
 
 void MonasteryFrame::runFind(bool backward) {
     if (!m_findEdit)
         return;
     const QString needle = m_findEdit->text();
-    if (needle.isEmpty())
+    if (needle.isEmpty()) {
+        if (m_findStatusLabel)
+            m_findStatusLabel->clear();
         return;
+    }
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
     if (isMarkdownMode() && m_mdEdit) {
         QTextDocument::FindFlags flags;
         if (backward)
             flags |= QTextDocument::FindBackward;
-        if (!m_mdEdit->find(needle, flags)) {
+        if (matchCase)
+            flags |= QTextDocument::FindCaseSensitively;
+        bool found = m_mdEdit->find(needle, flags);
+        if (!found) {
             QTextCursor c = m_mdEdit->textCursor();
             c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
             m_mdEdit->setTextCursor(c);
-            m_mdEdit->find(needle, flags);
+            found = m_mdEdit->find(needle, flags);
         }
+        if (m_findStatusLabel)
+            m_findStatusLabel->setText(found ? QStringLiteral("Found") : QStringLiteral("Not found"));
         return;
     }
-    QWebEnginePage::FindFlags flags{};
-    if (backward)
-        flags |= QWebEnginePage::FindBackward;
-    m_editor->webView()->page()->findText(needle, flags);
+    m_editor->findText(needle, backward, matchCase,
+                       [this, guard = QPointer<MonasteryFrame>(this)](bool found, int idx, int total) {
+        if (!guard || !m_findStatusLabel)
+            return;
+        if (found)
+            m_findStatusLabel->setText(QStringLiteral("Match %1 of %2").arg(idx).arg(total));
+        else
+            m_findStatusLabel->setText(QStringLiteral("Not found"));
+    });
 }
 
 void MonasteryFrame::onFind() {
     setupFindDialog();
+    m_findDialog->setWindowTitle("Find");
+    if (m_replaceRow) m_replaceRow->setVisible(false);
+    if (m_replaceBtn) m_replaceBtn->setVisible(false);
+    if (m_replaceAllBtn) m_replaceAllBtn->setVisible(false);
+    m_findDialog->adjustSize();
     m_findDialog->show();
     m_findDialog->raise();
     m_findEdit->setFocus();
     m_findEdit->selectAll();
+}
+
+void MonasteryFrame::onReplace() {
+    setupFindDialog();
+    m_findDialog->setWindowTitle("Find & Replace");
+    if (m_replaceRow) m_replaceRow->setVisible(true);
+    if (m_replaceBtn) m_replaceBtn->setVisible(true);
+    if (m_replaceAllBtn) m_replaceAllBtn->setVisible(true);
+    m_findDialog->adjustSize();
+    m_findDialog->show();
+    m_findDialog->raise();
+    if (m_findEdit->text().isEmpty()) {
+        m_findEdit->setFocus();
+    } else {
+        m_replaceEdit->setFocus();
+        m_replaceEdit->selectAll();
+    }
 }
 
 void MonasteryFrame::onFindNext() {
@@ -1924,6 +1999,89 @@ void MonasteryFrame::onFindNext() {
 
 void MonasteryFrame::onFindPrevious() {
     runFind(true);
+}
+
+void MonasteryFrame::onReplaceCurrent() {
+    if (!m_findEdit || !m_replaceEdit)
+        return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty())
+        return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextCursor c = m_mdEdit->textCursor();
+        const Qt::CaseSensitivity cs = matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        if (!c.hasSelection() || QString::compare(c.selectedText(), needle, cs) != 0) {
+            runFind(false);
+            c = m_mdEdit->textCursor();
+            if (!c.hasSelection() || QString::compare(c.selectedText(), needle, cs) != 0)
+                return;
+        }
+        c.insertText(repl);
+        m_mdEdit->setTextCursor(c);
+        runFind(false);
+        if (m_findStatusLabel)
+            m_findStatusLabel->setText(QStringLiteral("Replaced"));
+        return;
+    }
+
+    m_editor->replaceCurrent(needle, repl, matchCase,
+                             [this, guard = QPointer<MonasteryFrame>(this)](int replaced, int remaining, int idx) {
+        if (!guard || !m_findStatusLabel)
+            return;
+        if (replaced <= 0)
+            m_findStatusLabel->setText(QStringLiteral("Not found"));
+        else if (remaining > 0)
+            m_findStatusLabel->setText(QStringLiteral("Replaced (next %1 of %2)").arg(idx).arg(remaining));
+        else
+            m_findStatusLabel->setText(QStringLiteral("Replaced (no more matches)"));
+    });
+}
+
+void MonasteryFrame::onReplaceAll() {
+    if (!m_findEdit || !m_replaceEdit)
+        return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty())
+        return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextDocument *doc = m_mdEdit->document();
+        QTextDocument::FindFlags flags;
+        if (matchCase)
+            flags |= QTextDocument::FindCaseSensitively;
+        QTextCursor editCursor(doc);
+        editCursor.beginEditBlock();
+        int count = 0;
+        QTextCursor found(doc);
+        found.movePosition(QTextCursor::Start);
+        while (true) {
+            found = doc->find(needle, found, flags);
+            if (found.isNull())
+                break;
+            found.insertText(repl);
+            ++count;
+        }
+        editCursor.endEditBlock();
+        if (m_findStatusLabel)
+            m_findStatusLabel->setText(count > 0
+                ? QStringLiteral("Replaced %1").arg(count)
+                : QStringLiteral("Not found"));
+        return;
+    }
+
+    m_editor->replaceAll(needle, repl, matchCase,
+                         [this, guard = QPointer<MonasteryFrame>(this)](int replaced) {
+        if (!guard || !m_findStatusLabel)
+            return;
+        m_findStatusLabel->setText(replaced > 0
+            ? QStringLiteral("Replaced %1").arg(replaced)
+            : QStringLiteral("Not found"));
+    });
 }
 
 void MonasteryFrame::onToggleFocusMode() {
@@ -2088,8 +2246,8 @@ void MonasteryFrame::applyTheme(ThemeId id, bool persist)
         "QMenu { background-color: __MENUBG__; color: __MENUFG__; border: 1px solid __BG__; }"
         "QMenu::item:selected { background-color: __SELBG__; color: __SELFG__; }"
         "QDialog { background-color: __BG__; color: __FG__; }"
-        "QDialog QLabel { color: __FG__; }"
-        "QLineEdit { background-color: __LO__; color: __CHROMEFG__; border: 1px solid __HI__; padding: 4px; }"
+        "QDialog QLabel, QDialog QCheckBox { color: __FG__; }"
+        "QLineEdit, QSpinBox { background-color: __LO__; color: __CHROMEFG__; border: 1px solid __HI__; padding: 4px; }"
         "QDialog QPushButton { background-color: __MID__; color: __FG__; border: 1px solid __BG__; padding: 5px; }");
     dialogCss.replace(QStringLiteral("__BG__"), t.chromeBg);
     dialogCss.replace(QStringLiteral("__FG__"), t.textOnChrome);
@@ -2523,9 +2681,23 @@ void MonasteryFrame::runSelfTestMode()
             "  const hasChecklist = !!ed.querySelector('ul.checklist li.task input[type=checkbox]');"
             "  execCommand('undo');"
             "  const undoneChecklist = !ed.querySelector('ul.checklist');"
+            "  setContent('<p>Foo bar foo <strong>FOO</strong></p>');"
+            "  const f1 = findAndSelect('foo', false, false);"
+            "  const r1 = replaceCurrent('foo', 'baz', false);"
+            "  const afterR1 = ed.innerText;"
+            "  execCommand('undo');"
+            "  const undoR1 = ed.innerText.indexOf('baz') < 0;"
+            "  const ra = replaceAllText('foo', 'qux', false);"
+            "  const afterRA = ed.innerText;"
+            "  const keepStrong = !!ed.querySelector('strong');"
+            "  execCommand('undo');"
+            "  const undoRA = ed.innerText.indexOf('qux') < 0 && ed.innerText.indexOf('Foo') >= 0;"
             "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
             "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
-            "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist };"
+            "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist,"
+            "           findCount: f1.total, r1Replaced: r1.replaced, afterR1HasBaz: afterR1.indexOf('baz') >= 0,"
+            "           undoR1: undoR1, raCount: ra.replaced, afterRAHasQux: afterRA.indexOf('qux') >= 0,"
+            "           keepStrong: keepStrong, undoRA: undoRA };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -2551,6 +2723,14 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_undo_list", m.value(QStringLiteral("undoneList")).toBool());
                 chk("selftest_checklist_applied", m.value(QStringLiteral("hasChecklist")).toBool());
                 chk("selftest_undo_checklist", m.value(QStringLiteral("undoneChecklist")).toBool());
+                chk("selftest_find_count", m.value(QStringLiteral("findCount")).toInt() == 3);
+                chk("selftest_replace_one", m.value(QStringLiteral("r1Replaced")).toInt() == 1
+                                            && m.value(QStringLiteral("afterR1HasBaz")).toBool());
+                chk("selftest_undo_replace_one", m.value(QStringLiteral("undoR1")).toBool());
+                chk("selftest_replace_all", m.value(QStringLiteral("raCount")).toInt() == 3
+                                            && m.value(QStringLiteral("afterRAHasQux")).toBool()
+                                            && m.value(QStringLiteral("keepStrong")).toBool());
+                chk("selftest_undo_replace_all", m.value(QStringLiteral("undoRA")).toBool());
 
                 // Verify markDirty -> title '*', then markClean -> no '*'
                 guard->m_editor->markDirty();
