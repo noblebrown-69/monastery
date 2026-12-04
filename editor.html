@@ -654,6 +654,33 @@ function applyFontFamily(name) {
   window._selRev++;
 }
 
+function applyBlockStyle(tag) {
+  const t = String(tag || 'p').toLowerCase();
+  if (t !== 'p' && t !== 'h1' && t !== 'h2' && t !== 'h3') return false;
+  const ed = document.getElementById('editor');
+  if (!ed) return false;
+  ed.focus();
+  document.execCommand('formatBlock', false, '<' + t + '>');
+  bumpRevision(true);
+  window._selRev++;
+  return true;
+}
+
+function getSelectionBlockTag() {
+  const ed = document.getElementById('editor');
+  const el = selectionFontElement();
+  let n = el;
+  while (n && n !== ed) {
+    const t = n.tagName;
+    if (t === 'H1' || t === 'H2' || t === 'H3')
+      return t.toLowerCase();
+    if (t === 'P' || t === 'DIV' || t === 'LI')
+      return 'p';
+    n = n.parentElement;
+  }
+  return 'p';
+}
+
 function parseFontFamilyTokens(stack) {
   const out = [];
   const re = /"([^"]+)"|'([^']+)'|([^,]+)/g;
@@ -755,7 +782,9 @@ function fontInfoFromElement(el, probeDescendants) {
 }
 
 function getSelectionFont() {
-  return fontInfoFromElement(caretFontElement(), false);
+  const info = fontInfoFromElement(caretFontElement(), false);
+  info.block = getSelectionBlockTag();
+  return info;
 }
 
 function pollEditorSnapshot(wantSel) {

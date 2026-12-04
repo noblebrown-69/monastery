@@ -620,6 +620,11 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     editMenu->addSeparator();
     editMenu->addAction(m_pageBreakAction);
     editMenu->addAction(m_checklistAction);
+    QMenu *styleMenu = editMenu->addMenu("Paragraph &Style");
+    styleMenu->addAction(m_styleNormalAction);
+    styleMenu->addAction(m_styleH1Action);
+    styleMenu->addAction(m_styleH2Action);
+    styleMenu->addAction(m_styleH3Action);
     editMenu->addSeparator();
     editMenu->addAction(m_narrowMarginsAction);
     QMenu *tableMenu = m_menuBar->addMenu("&Table");
@@ -708,6 +713,14 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     m_toolBar->addAction(m_openAction);
     m_toolBar->addAction(m_saveAction);
     m_toolBar->addSeparator();
+    m_styleCombo = new QComboBox();
+    m_styleCombo->addItem(QStringLiteral("Normal"), QStringLiteral("p"));
+    m_styleCombo->addItem(QStringLiteral("Heading 1"), QStringLiteral("h1"));
+    m_styleCombo->addItem(QStringLiteral("Heading 2"), QStringLiteral("h2"));
+    m_styleCombo->addItem(QStringLiteral("Heading 3"), QStringLiteral("h3"));
+    m_styleCombo->setToolTip(QStringLiteral("Paragraph Style"));
+    connect(m_styleCombo, QOverload<int>::of(&QComboBox::activated), this, &MonasteryFrame::onStyleChanged);
+    m_toolBar->addWidget(m_styleCombo);
     m_fontCombo = new QFontComboBox();
     m_fontCombo->setEditable(true);
     m_fontCombo->setCurrentFont(QFont("Noto Serif"));
@@ -765,6 +778,7 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
         m_wordCountLabel->setText(QString("Words: %1").arg(count));
     });
     connect(m_editor, &MonasteryEditor::selectionFontChanged, this, &MonasteryFrame::onSelectionFontChanged);
+    connect(m_editor, &MonasteryEditor::selectionStyleChanged, this, &MonasteryFrame::onSelectionStyleChanged);
     connect(m_editor, &MonasteryEditor::dirtyChanged, this, [this](bool) {
         updateTitleBar();
     });
@@ -999,6 +1013,42 @@ void MonasteryFrame::createActions() {
 
     m_tableDelTableAction = new QAction("Delete &Table", this);
     connect(m_tableDelTableAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteTable")); });
+
+    m_styleNormalAction = new QAction("&Normal", this);
+    m_styleNormalAction->setShortcut(QKeySequence("Ctrl+Alt+0"));
+    connect(m_styleNormalAction, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("p"));
+            onSelectionStyleChanged(QStringLiteral("p"));
+        }
+    });
+
+    m_styleH1Action = new QAction("Heading &1", this);
+    m_styleH1Action->setShortcut(QKeySequence("Ctrl+Alt+1"));
+    connect(m_styleH1Action, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("h1"));
+            onSelectionStyleChanged(QStringLiteral("h1"));
+        }
+    });
+
+    m_styleH2Action = new QAction("Heading &2", this);
+    m_styleH2Action->setShortcut(QKeySequence("Ctrl+Alt+2"));
+    connect(m_styleH2Action, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("h2"));
+            onSelectionStyleChanged(QStringLiteral("h2"));
+        }
+    });
+
+    m_styleH3Action = new QAction("Heading &3", this);
+    m_styleH3Action->setShortcut(QKeySequence("Ctrl+Alt+3"));
+    connect(m_styleH3Action, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("h3"));
+            onSelectionStyleChanged(QStringLiteral("h3"));
+        }
+    });
 
     m_narrowMarginsAction = new QAction("Narrow Margins", this);
     m_narrowMarginsAction->setCheckable(true);
@@ -1375,6 +1425,24 @@ void MonasteryFrame::onFontChanged(const QString &font) {
     if (isMarkdownMode())
         return;
     m_editor->applyFontFamily(font);
+}
+
+void MonasteryFrame::onStyleChanged(int index) {
+    if (isMarkdownMode() || !m_styleCombo || index < 0)
+        return;
+    const QString tag = m_styleCombo->itemData(index).toString();
+    if (!tag.isEmpty())
+        m_editor->applyBlockStyle(tag);
+}
+
+void MonasteryFrame::onSelectionStyleChanged(const QString &blockTag) {
+    if (isMarkdownMode() || !m_styleCombo || m_styleCombo->hasFocus())
+        return;
+    const int idx = m_styleCombo->findData(blockTag.toLower());
+    if (idx >= 0) {
+        const QSignalBlocker block(m_styleCombo);
+        m_styleCombo->setCurrentIndex(idx);
+    }
 }
 
 
@@ -2389,12 +2457,15 @@ void MonasteryFrame::setFormatActionsEnabled(bool on)
         m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction,
         m_insertTableAction, m_tableAddRowAboveAction, m_tableAddRowBelowAction,
         m_tableAddColLeftAction, m_tableAddColRightAction,
-        m_tableDelRowAction, m_tableDelColAction, m_tableDelTableAction
+        m_tableDelRowAction, m_tableDelColAction, m_tableDelTableAction,
+        m_styleNormalAction, m_styleH1Action, m_styleH2Action, m_styleH3Action
     };
     for (QAction *a : acts) {
         if (a)
             a->setEnabled(on);
     }
+    if (m_styleCombo)
+        m_styleCombo->setEnabled(on);
     if (m_fontCombo)
         m_fontCombo->setEnabled(on);
     if (m_sizeCombo)
@@ -2806,6 +2877,19 @@ void MonasteryFrame::runSelfTestMode()
             "    tableOp('deleteTable');"
             "    tDeleted = !ed.querySelector('table');"
             "  }"
+            "  setContent('<p>Heading Sample Words</p>');"
+            "  const wcBefore = getWordCount();"
+            "  const hp = ed.querySelector('p');"
+            "  const hr = document.createRange(); hr.selectNodeContents(hp); hr.collapse(true);"
+            "  const hs = window.getSelection(); hs.removeAllRanges(); hs.addRange(hr);"
+            "  applyBlockStyle('h1');"
+            "  const styleH1 = !!ed.querySelector('h1') && getSelectionBlockTag() === 'h1' && getWordCount() === wcBefore;"
+            "  applyBlockStyle('h2');"
+            "  const styleH2 = !!ed.querySelector('h2') && getSelectionBlockTag() === 'h2' && getWordCount() === wcBefore;"
+            "  applyBlockStyle('h3');"
+            "  const styleH3 = !!ed.querySelector('h3') && getSelectionBlockTag() === 'h3' && getWordCount() === wcBefore;"
+            "  applyBlockStyle('p');"
+            "  const styleP = !!ed.querySelector('p') && getSelectionBlockTag() === 'p' && getWordCount() === wcBefore;"
             "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
             "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
             "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist,"
@@ -2813,7 +2897,8 @@ void MonasteryFrame::runSelfTestMode()
             "           undoR1: undoR1, raCount: ra.replaced, afterRAHasQux: afterRA.indexOf('qux') >= 0,"
             "           keepStrong: keepStrong, undoRA: undoRA,"
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
-            "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted };"
+            "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
+            "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -2855,6 +2940,10 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_table_del_ops", m.value(QStringLiteral("tRows2")).toInt() == 3
                                               && m.value(QStringLiteral("tCols2")).toInt() == 2
                                               && m.value(QStringLiteral("tDeleted")).toBool());
+                chk("selftest_styles_h1_h3_p", m.value(QStringLiteral("styleH1")).toBool()
+                                               && m.value(QStringLiteral("styleH2")).toBool()
+                                               && m.value(QStringLiteral("styleH3")).toBool()
+                                               && m.value(QStringLiteral("styleP")).toBool());
 
                 // Verify markDirty -> title '*', then markClean -> no '*'
                 guard->m_editor->markDirty();

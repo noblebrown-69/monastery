@@ -35,6 +35,7 @@ public:
     static bool htmlIsEmpty(const QString &html);
     void applyFontSize(int pointSize);
     void applyFontFamily(const QString &name);
+    void applyBlockStyle(const QString &tag);
     void applyTheme(const Theme &theme);
     void findText(const QString &needle, bool backward, bool matchCase,
                   const std::function<void(bool found, int index, int total)> &callback);
@@ -51,6 +52,7 @@ signals:
     void dirtyChanged(bool dirty);
     void ready(bool ok);
     void selectionFontChanged(const QString &family, int pt);
+    void selectionStyleChanged(const QString &blockTag);
 
 private:
     void considerHtmlCache(const QString &html);
@@ -64,6 +66,7 @@ private:
     QString m_cachedHtml;
     QString m_cachedSelFamily;
     int m_cachedSelPt = 0;
+    QString m_cachedSelBlock;
     bool m_isLoaded = false;
     // lite: pending content/theme applied on loadFinished; capped retry; revision-gated HTML pulls
     QString m_pendingHtml;

@@ -61,7 +61,9 @@ private slots:
     void onNumberedList();
     void onFontChanged(const QString &font);
     void onSizeChanged(const QString &size);
+    void onStyleChanged(int index);
     void onSelectionFontChanged(const QString &family, int pt);
+    void onSelectionStyleChanged(const QString &blockTag);
     void onPrint();
     void onInsertPageBreak();
     void onInsertTable();
@@ -139,6 +141,7 @@ private:
     QPushButton *m_closeBtn = nullptr;
     QMenuBar *m_menuBar = nullptr;
     QToolBar *m_toolBar = nullptr;
+    QComboBox *m_styleCombo = nullptr;
     QFontComboBox *m_fontCombo = nullptr;
     QComboBox *m_sizeCombo = nullptr;
     QStatusBar *m_statusBar = nullptr;
@@ -207,6 +210,10 @@ private:
     QAction *m_tableDelRowAction;
     QAction *m_tableDelColAction;
     QAction *m_tableDelTableAction;
+    QAction *m_styleNormalAction;
+    QAction *m_styleH1Action;
+    QAction *m_styleH2Action;
+    QAction *m_styleH3Action;
     QAction *m_undoAction;
     QAction *m_redoAction;
     QAction *m_cutAction;
