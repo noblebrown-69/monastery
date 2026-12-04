@@ -419,35 +419,112 @@ function isDirty() {
   return !!window.monasteryDirty;
 }
 
+function _escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function _buildTextMap(root) {
+  const segments = [];
+  let text = '';
+  let needBlockSep = false;
+  function walk(node) {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      const nt = child.nodeType;
+      if (nt === 3) {
+        const val = child.nodeValue;
+        if (!val) continue;
+        if (needBlockSep && text.length > 0 && text.charCodeAt(text.length - 1) !== 10) {
+          segments.push({ node: null, start: text.length, end: text.length + 1 });
+          text += '\n';
+        }
+        needBlockSep = false;
+        const start = text.length;
+        text += val;
+        segments.push({ node: child, start: start, end: text.length });
+      } else if (nt === 1) {
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (tag === 'BR') {
+          segments.push({ node: null, start: text.length, end: text.length + 1 });
+          text += '\n';
+          needBlockSep = false;
+          continue;
+        }
+        const blk = !!_BLOCK_TAGS[tag];
+        if (blk && text.length > 0)
+          needBlockSep = true;
+        if (tag !== 'HR' && tag !== 'INPUT')
+          walk(child);
+        if (blk && text.length > 0)
+          needBlockSep = true;
+      }
+    }
+  }
+  walk(root);
+  return { text: text, segments: segments };
+}
+
+function _offsetToPoint(segments, offset, isEnd) {
+  if (!isEnd) {
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg.node) continue;
+      if (seg.end > offset) {
+        return { node: seg.node, offset: Math.max(0, offset - seg.start) };
+      }
+    }
+  } else {
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i];
+      if (!seg.node) continue;
+      if (seg.start < offset) {
+        return { node: seg.node, offset: Math.min(seg.node.nodeValue.length, offset - seg.start) };
+      }
+    }
+  }
+  return null;
+}
+
 function _collectMatches(root, needle, matchCase) {
   const matches = [];
   if (!root || !needle) return matches;
-  const search = matchCase ? needle : needle.toLowerCase();
-  const nlen = needle.length;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
-  let node;
-  while ((node = walker.nextNode())) {
-    const val = node.nodeValue;
-    if (!val) continue;
-    const hay = matchCase ? val : val.toLowerCase();
-    let pos = 0;
-    while ((pos = hay.indexOf(search, pos)) !== -1) {
-      matches.push({ node: node, start: pos, end: pos + nlen });
-      pos += nlen;
+  const map = _buildTextMap(root);
+  if (!map.text) return matches;
+  const re = new RegExp(_escapeRegex(needle), matchCase ? 'g' : 'gi');
+  let m;
+  while ((m = re.exec(map.text)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    const startPt = _offsetToPoint(map.segments, m.index, false);
+    const endPt = _offsetToPoint(map.segments, m.index + m[0].length, true);
+    if (startPt && endPt) {
+      matches.push({
+        startNode: startPt.node,
+        startOffset: startPt.offset,
+        endNode: endPt.node,
+        endOffset: endPt.offset
+      });
     }
   }
   return matches;
 }
 
-function _selectMatch(m) {
+function _matchToRange(m) {
   const range = document.createRange();
-  range.setStart(m.node, m.start);
-  range.setEnd(m.node, m.end);
+  range.setStart(m.startNode, m.startOffset);
+  range.setEnd(m.endNode, m.endOffset);
+  return range;
+}
+
+function _selectMatch(m) {
+  const range = _matchToRange(m);
   const sel = window.getSelection();
   sel.removeAllRanges();
   sel.addRange(range);
   try {
-    const el = m.node.parentElement;
+    const el = m.startNode.parentElement;
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   } catch (e) {}
 }
@@ -467,9 +544,7 @@ function findAndSelect(needle, backward, matchCase) {
   if (curRange) {
     if (!backward) {
       for (let i = 0; i < matches.length; i++) {
-        const mr = document.createRange();
-        mr.setStart(matches[i].node, matches[i].start);
-        mr.setEnd(matches[i].node, matches[i].end);
+        const mr = _matchToRange(matches[i]);
         if (mr.compareBoundaryPoints(Range.START_TO_END, curRange) >= 0 &&
             !(mr.compareBoundaryPoints(Range.START_TO_START, curRange) === 0 &&
               mr.compareBoundaryPoints(Range.END_TO_END, curRange) === 0)) {
@@ -479,9 +554,7 @@ function findAndSelect(needle, backward, matchCase) {
       }
     } else {
       for (let i = matches.length - 1; i >= 0; i--) {
-        const mr = document.createRange();
-        mr.setStart(matches[i].node, matches[i].start);
-        mr.setEnd(matches[i].node, matches[i].end);
+        const mr = _matchToRange(matches[i]);
         if (mr.compareBoundaryPoints(Range.END_TO_START, curRange) <= 0 &&
             !(mr.compareBoundaryPoints(Range.START_TO_START, curRange) === 0 &&
               mr.compareBoundaryPoints(Range.END_TO_END, curRange) === 0)) {
@@ -501,7 +574,7 @@ function replaceCurrent(needle, replacement, matchCase) {
   const sel = window.getSelection();
   let curText = (sel && sel.rangeCount > 0 && ed.contains(sel.getRangeAt(0).startContainer))
     ? sel.toString() : '';
-  const eq = matchCase ? (curText === needle) : (curText.toLowerCase() === needle.toLowerCase());
+  const eq = new RegExp('^' + _escapeRegex(needle) + '$', matchCase ? '' : 'i').test(curText);
   if (!eq) {
     const hit = findAndSelect(needle, false, matchCase);
     if (!hit.found) return { replaced: 0, remaining: 0 };
@@ -523,10 +596,7 @@ function replaceAllText(needle, replacement, matchCase) {
   let steps = 0;
   window._inBatchEdit = true;
   for (let i = matches.length - 1; i >= 0; i--) {
-    const m = matches[i];
-    const range = document.createRange();
-    range.setStart(m.node, m.start);
-    range.setEnd(m.node, m.end);
+    const range = _matchToRange(matches[i]);
     sel.removeAllRanges();
     sel.addRange(range);
     document.execCommand('insertText', false, replacement);
