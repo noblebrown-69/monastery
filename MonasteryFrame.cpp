@@ -1135,16 +1135,10 @@ void MonasteryFrame::onAutoSave() {
             ? (QFileInfo(m_currentFilePath).absolutePath() + "/"
                + QFileInfo(m_currentFilePath).completeBaseName() + "_autosave.md")
             : (m_docsDir + "/Monastery_AutoSave.md");
-        QSaveFile f(dest);
-        f.setDirectWriteFallback(false);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
-            if (f.write(bytes) == bytes.size() && f.commit()) {
-                m_lastAutosavedMdRev = rev;
-                m_statusBar->showMessage("Auto-saved to " + dest);
-            } else {
-                f.cancelWriting();
-            }
+        QString err;
+        if (DocumentIo::writeTextAtomic(dest, m_mdEdit->toPlainText().toUtf8(), &err)) {
+            m_lastAutosavedMdRev = rev;
+            m_statusBar->showMessage("Auto-saved to " + dest);
         }
         return;
     }
@@ -2591,18 +2585,10 @@ bool MonasteryFrame::saveMarkdownNow()
         m_statusBar->showMessage("No markdown buffer to save");
         return false;
     }
-    QSaveFile file(m_currentFilePath);
-    file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    QString err;
+    if (!DocumentIo::writeTextAtomic(m_currentFilePath, m_mdEdit->toPlainText().toUtf8(), &err)) {
         QMessageBox::warning(this, "Save Failed",
-                             "Could not write:\n" + m_currentFilePath + "\n" + file.errorString());
-        return false;
-    }
-    const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
-    if (file.write(bytes) != bytes.size() || !file.commit()) {
-        file.cancelWriting();
-        QMessageBox::warning(this, "Save Failed",
-                             "Could not commit atomic save:\n" + m_currentFilePath + "\n" + file.errorString());
+                             "Could not commit atomic save:\n" + m_currentFilePath + "\n" + err);
         return false;
     }
     m_mdEdit->document()->setModified(false);
