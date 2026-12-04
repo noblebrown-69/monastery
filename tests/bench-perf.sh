@@ -8,6 +8,9 @@ BIN="${1:-$ROOT/build/Monastery}"
 FIXTURE="/tmp/monastery_bench_large.html"
 DOCX_OUT="/tmp/monastery_bench_large.docx"
 RT_OUT="/tmp/monastery_bench_roundtrip.html"
+BENCH_DOCS="$(mktemp -d /tmp/monastery-bench-docs-XXXXXX)"
+trap 'rm -rf "$BENCH_DOCS"' EXIT
+export MONASTERY_DOCS_DIR="$BENCH_DOCS"
 
 if [ ! -x "$BIN" ]; then
     echo "ERROR: binary not found or not executable: $BIN" >&2
