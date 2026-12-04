@@ -2979,6 +2979,28 @@ void MonasteryFrame::runSelfTestMode()
             "      }"
             "    }"
             "  }"
+            "  setContent('<table style=\"border: 2px solid rgb(128, 0, 0); width: 80%;\"><tbody><tr>"
+            "<td><ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Cell task</span></li></ul></td>"
+            "<td>Right</td></tr></tbody></table>');"
+            "  const stTbl = ed.querySelector('table');"
+            "  let tKeepStyleSpan = false, tDelNoBareBr = false, tDelUndoStyleSpan = false;"
+            "  if (stTbl && stTbl.rows[0] && stTbl.rows[0].cells[1]) {"
+            "    _focusCell(stTbl.rows[0].cells[1]);"
+            "    tableOp('addRowBelow');"
+            "    const stAfter = ed.querySelector('table');"
+            "    const hasStyle = !!(stAfter && (stAfter.getAttribute('style') || '').indexOf('80%') >= 0);"
+            "    const hasCellSpan = !!(stAfter && stAfter.querySelector('li.task span') && stAfter.querySelector('li.task span').textContent === 'Cell task');"
+            "    tKeepStyleSpan = hasStyle && hasCellSpan;"
+            "    if (stAfter && stAfter.rows[0] && stAfter.rows[0].cells[1]) {"
+            "      _focusCell(stAfter.rows[0].cells[1]);"
+            "      tableOp('deleteTable');"
+            "      const hasBareBr = Array.from(ed.childNodes).some(function(n){ return n.nodeType === 1 && n.tagName === 'BR'; });"
+            "      tDelNoBareBr = !ed.querySelector('table') && !hasBareBr && !!ed.querySelector('p');"
+            "      execCommand('undo');"
+            "      const stRest = ed.querySelector('table');"
+            "      tDelUndoStyleSpan = !!(stRest && (stRest.getAttribute('style') || '').indexOf('80%') >= 0 && stRest.querySelector('li.task span'));"
+            "    }"
+            "  }"
             "  setContent('<p>Heading Sample Words</p>');"
             "  const wcBefore = getWordCount();"
             "  const hp = ed.querySelector('p');"
@@ -3049,6 +3071,7 @@ void MonasteryFrame::runSelfTestMode()
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
             "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
             "           tUndoRow: tUndoRow, tUndoDelTable: tUndoDelTable, tGridColspan: tGridColspan, tGridUndo: tGridUndo,"
+            "           tKeepStyleSpan: tKeepStyleSpan, tDelNoBareBr: tDelNoBareBr, tDelUndoStyleSpan: tDelUndoStyleSpan,"
             "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP,"
             "           liNoHeading: liNoHeading, chkNoHeading: chkNoHeading,"
             "           saApplied: saApplied, saTags: saTags, saNoNestedList: saNoNestedList, saUndoTags: saUndoTags,"
@@ -3133,6 +3156,10 @@ void MonasteryFrame::runSelfTestMode()
                                                && m.value(QStringLiteral("tUndoDelTable")).toBool());
                 chk("selftest_table_grid_colspan", m.value(QStringLiteral("tGridColspan")).toBool()
                                                    && m.value(QStringLiteral("tGridUndo")).toBool());
+                chk("selftest_table_preserve_span_style_no_br",
+                    m.value(QStringLiteral("tKeepStyleSpan")).toBool()
+                    && m.value(QStringLiteral("tDelNoBareBr")).toBool()
+                    && m.value(QStringLiteral("tDelUndoStyleSpan")).toBool());
                 chk("selftest_styles_h1_h3_p", m.value(QStringLiteral("styleH1")).toBool()
                                                && m.value(QStringLiteral("styleH2")).toBool()
                                                && m.value(QStringLiteral("styleH3")).toBool()
