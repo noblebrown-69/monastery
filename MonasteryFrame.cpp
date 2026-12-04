@@ -2907,6 +2907,19 @@ void MonasteryFrame::runSelfTestMode()
             "  const afterUndoTail = (ed.textContent.indexOf('TAIL') < 0) && (ed.textContent.indexOf('zap') >= 0);"
             "  execCommand('undo');"
             "  const afterUndoGroupPostEdit = (ed.textContent.indexOf('zap') < 0) && (ed.textContent.indexOf('foo') >= 0);"
+            "  setContent('<p>First foo</p><p>Second foo here</p>');"
+            "  const p2Text = ed.children[1].firstChild;"
+            "  const caretR = document.createRange(); caretR.setStart(p2Text, 5); caretR.collapse(true);"
+            "  s.removeAllRanges(); s.addRange(caretR);"
+            "  replaceAllText('foo', 'bar', false);"
+            "  execCommand('undo');"
+            "  const sAfterUndo = window.getSelection();"
+            "  const rAfterUndo = (sAfterUndo && sAfterUndo.rangeCount > 0) ? sAfterUndo.getRangeAt(0) : null;"
+            "  const caretRestoredUndo = !!(rAfterUndo && rAfterUndo.startContainer === ed.children[1].firstChild && rAfterUndo.startOffset === 5);"
+            "  execCommand('redo');"
+            "  const sAfterRedo = window.getSelection();"
+            "  const rAfterRedo = (sAfterRedo && sAfterRedo.rangeCount > 0) ? sAfterRedo.getRangeAt(0) : null;"
+            "  const caretRestoredRedo = !!(rAfterRedo && ed.children[1].contains(rAfterRedo.startContainer) && rAfterRedo.startOffset === 5);"
             "  setContent('<p>hello <b>world</b> again</p>');"
             "  const crossFind = findAndSelect('hello world', false, false);"
             "  const crossRep = replaceCurrent('hello world', 'greetings', false);"
@@ -3080,6 +3093,7 @@ void MonasteryFrame::runSelfTestMode()
             "           ra1500ReplacedAll: ra1500ReplacedAll, ra1500UndoneAll: ra1500UndoneAll,"
             "           ra2500ReplacedAll: ra2500ReplacedAll, ra2500UndoneAll: ra2500UndoneAll, ra2500Ms: ra2500Ms,"
             "           afterUndoTail: afterUndoTail, afterUndoGroupPostEdit: afterUndoGroupPostEdit,"
+            "           caretRestoredUndo: caretRestoredUndo, caretRestoredRedo: caretRestoredRedo,"
             "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
             "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
             "           crossParaTotal: crossParaFind.total,"
@@ -3151,6 +3165,9 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_replace_all_undo_after_later_edit",
                     m.value(QStringLiteral("afterUndoTail")).toBool()
                     && m.value(QStringLiteral("afterUndoGroupPostEdit")).toBool());
+                chk("selftest_snapshot_undo_preserves_caret",
+                    m.value(QStringLiteral("caretRestoredUndo")).toBool()
+                    && m.value(QStringLiteral("caretRestoredRedo")).toBool());
                 chk("selftest_find_cross_node",
                     m.value(QStringLiteral("crossFindTotal")).toInt() == 1
                     && m.value(QStringLiteral("crossRepCount")).toInt() == 1

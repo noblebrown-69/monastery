@@ -159,7 +159,82 @@ function bumpRevision(setDirty) {
   }
 }
 
-function _restoreSnapshotHtml(html) {
+function _nodePathFromRoot(root, node) {
+  if (!root || !node) return null;
+  if (node === root) return [];
+  const path = [];
+  let cur = node;
+  while (cur && cur !== root) {
+    const parent = cur.parentNode;
+    if (!parent) return null;
+    let idx = -1;
+    const kids = parent.childNodes;
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i] === cur) { idx = i; break; }
+    }
+    if (idx < 0) return null;
+    path.push(idx);
+    cur = parent;
+  }
+  if (cur !== root) return null;
+  path.reverse();
+  return path;
+}
+
+function _resolveNodePath(root, path) {
+  if (!root || !path) return null;
+  let cur = root;
+  for (let i = 0; i < path.length; i++) {
+    const idx = path[i];
+    if (!cur || !cur.childNodes || idx < 0 || idx >= cur.childNodes.length)
+      return null;
+    cur = cur.childNodes[idx];
+  }
+  return cur;
+}
+
+function _captureSelectionPath(ed) {
+  if (!ed) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const r = sel.getRangeAt(0);
+  if (!ed.contains(r.startContainer) || !ed.contains(r.endContainer))
+    return null;
+  const startPath = _nodePathFromRoot(ed, r.startContainer);
+  const endPath = _nodePathFromRoot(ed, r.endContainer);
+  if (!startPath || !endPath) return null;
+  return {
+    startPath: startPath,
+    startOffset: r.startOffset,
+    endPath: endPath,
+    endOffset: r.endOffset
+  };
+}
+
+function _restoreSelectionPath(ed, saved) {
+  if (!ed || !saved) return false;
+  const startNode = _resolveNodePath(ed, saved.startPath);
+  const endNode = _resolveNodePath(ed, saved.endPath);
+  if (!startNode || !endNode) return false;
+  const maxStart = (startNode.nodeType === 3) ? startNode.nodeValue.length : startNode.childNodes.length;
+  const maxEnd = (endNode.nodeType === 3) ? endNode.nodeValue.length : endNode.childNodes.length;
+  const sOff = Math.max(0, Math.min(saved.startOffset, maxStart));
+  const eOff = Math.max(0, Math.min(saved.endOffset, maxEnd));
+  try {
+    ed.focus();
+    const r = document.createRange();
+    r.setStart(startNode, sOff);
+    r.setEnd(endNode, eOff);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function _restoreSnapshotHtml(html, savedSel) {
   const ed = document.getElementById('editor');
   if (!ed) return;
   ed.innerHTML = html;
@@ -167,15 +242,19 @@ function _restoreSnapshotHtml(html) {
     box.checked = box.checked || box.hasAttribute('checked');
     syncTaskState(box);
   });
+  if (savedSel)
+    _restoreSelectionPath(ed, savedSel);
 }
 
-function _pushSnapshotUndo(beforeHtml, afterHtml) {
+function _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel) {
   if (beforeHtml === afterHtml) return;
   window._redoGroups.length = 0;
   window._undoGroups.push({
     kind: 'snapshot',
     beforeHtml: beforeHtml,
     afterHtml: afterHtml,
+    beforeSel: beforeSel || null,
+    afterSel: afterSel || null,
     nativeAfter: 0
   });
   if (window._undoGroups.length > 50)
@@ -360,6 +439,7 @@ function _commitTableReplace(table, newNodeOrHtml, focusRowIdx, focusColIdx) {
   const ed = document.getElementById('editor');
   if (!ed || !table || !table.parentNode) return false;
   const beforeHtml = ed.innerHTML;
+  const beforeSel = _captureSelectionPath(ed);
   const parent = table.parentNode;
 
   if (!newNodeOrHtml) {
@@ -414,8 +494,9 @@ function _commitTableReplace(table, newNodeOrHtml, focusRowIdx, focusColIdx) {
   }
 
   const afterHtml = ed.innerHTML;
+  const afterSel = _captureSelectionPath(ed);
   window._inBatchEdit = true;
-  _pushSnapshotUndo(beforeHtml, afterHtml);
+  _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
   bumpRevision(true);
   window._inBatchEdit = false;
   window._selRev++;
@@ -582,11 +663,13 @@ function execCommand(cmd, val) {
       }
       window._undoGroups.pop();
       window._inUndoRedo = true;
-      _restoreSnapshotHtml(top.beforeHtml);
+      _restoreSnapshotHtml(top.beforeHtml, top.beforeSel);
       window._redoGroups.push({
         kind: 'snapshot',
         beforeHtml: top.beforeHtml,
         afterHtml: top.afterHtml,
+        beforeSel: top.beforeSel,
+        afterSel: top.afterSel,
         nativeBefore: 0
       });
       bumpRevision(true);
@@ -627,11 +710,13 @@ function execCommand(cmd, val) {
       }
       window._redoGroups.pop();
       window._inUndoRedo = true;
-      _restoreSnapshotHtml(rtop.afterHtml);
+      _restoreSnapshotHtml(rtop.afterHtml, rtop.afterSel);
       window._undoGroups.push({
         kind: 'snapshot',
         beforeHtml: rtop.beforeHtml,
         afterHtml: rtop.afterHtml,
+        beforeSel: rtop.beforeSel,
+        afterSel: rtop.afterSel,
         nativeAfter: 0
       });
       bumpRevision(true);
@@ -872,6 +957,7 @@ function replaceAllText(needle, replacement, matchCase) {
   const matches = _collectMatches(ed, needle, !!matchCase);
   if (!matches.length) return { replaced: 0 };
   const beforeHtml = ed.innerHTML;
+  const beforeSel = _captureSelectionPath(ed);
   const rep = String(replacement == null ? '' : replacement);
   let replaced = 0;
   window._inBatchEdit = true;
@@ -900,9 +986,12 @@ function replaceAllText(needle, replacement, matchCase) {
       replaced++;
     }
   }
+  if (replaced > 0 && beforeSel)
+    _restoreSelectionPath(ed, beforeSel);
   const afterHtml = ed.innerHTML;
+  const afterSel = _captureSelectionPath(ed) || beforeSel;
   if (replaced > 0)
-    _pushSnapshotUndo(beforeHtml, afterHtml);
+    _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
   bumpRevision(true);
   window._inBatchEdit = false;
   window._selRev++;
@@ -1125,6 +1214,7 @@ function applyBlockStyle(tag) {
   const styleableTags = { P:1, DIV:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1, BLOCKQUOTE:1 };
 
   const beforeHtml = ed.innerHTML;
+  const beforeSel = _captureSelectionPath(ed);
   let eligibleCount = 0;
   let changed = false;
   const styledEls = [];
@@ -1176,8 +1266,9 @@ function applyBlockStyle(tag) {
 
   if (changed) {
     const afterHtml = ed.innerHTML;
+    const afterSel = _captureSelectionPath(ed);
     window._inBatchEdit = true;
-    _pushSnapshotUndo(beforeHtml, afterHtml);
+    _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel);
     bumpRevision(true);
     window._inBatchEdit = false;
     window._selRev++;
