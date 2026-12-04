@@ -19,6 +19,30 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+if [ "${ODA_ARC_RUN+set}" = "set" ]; then
+    ARC="$ODA_ARC_RUN"
+else
+    ARC="$(command -v oda-arc-run 2>/dev/null || echo "$HOME/.local/bin/oda-arc-run")"
+fi
+if [ -n "$ARC" ] && [ ! -x "$ARC" ]; then
+    echo "ERROR: oda-arc-run not found or not executable: $ARC (set ODA_ARC_RUN to configure)" >&2
+    exit 1
+fi
+for tool in python3 /usr/bin/time; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "ERROR: required benchmark dependency missing: $tool" >&2
+        exit 1
+    fi
+done
+
+run_gui() {
+    if [ -n "$ARC" ]; then
+        timeout 25 "$ARC" "$@"
+    else
+        timeout 25 "$@"
+    fi
+}
+
 BENCH_TMP="$(mktemp -d /tmp/monastery-bench-XXXXXX)"
 BENCH_DOCS="$BENCH_TMP/docs"
 BENCH_WORK_TMP="$BENCH_TMP/tmp"
@@ -33,6 +57,18 @@ RT_OUT="$BENCH_TMP/monastery_bench_roundtrip.html"
 XSERVER_PID=""
 MEM_PGID=""
 SELF_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)"
+
+cleanup_stale_tmp() {
+    local d
+    for d in /tmp/appimage_extracted_*; do
+        [ -d "$d" ] || continue
+        [ -O "$d" ] || continue
+        if ! pgrep -f "$d" >/dev/null 2>&1; then
+            rm -rf "$d" 2>/dev/null || true
+        fi
+    done
+    rm -rf /tmp/monastery_bench_* 2>/dev/null || true
+}
 
 cleanup() {
     local rc=$?
@@ -55,6 +91,7 @@ cleanup() {
         kill -KILL "$XSERVER_PID" 2>/dev/null || true
     fi
     rm -rf "$BENCH_TMP" 2>/dev/null || true
+    cleanup_stale_tmp
     exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP
@@ -150,11 +187,10 @@ echo "=== 1. Headless --convert (HTML -> DOCX -> HTML) ==="
 /usr/bin/time -f "convert_html_to_docx: wall=%es max_rss=%MKB" "$BIN" --convert "$FIXTURE" "$DOCX_OUT" | grep -E '^(format|table_count|has_font_span|health):'
 /usr/bin/time -f "convert_docx_to_html: wall=%es max_rss=%MKB" "$BIN" --convert "$DOCX_OUT" "$RT_OUT" | grep -E '^(format|table_count|has_font_span|health):'
 
-ARC="/home/franklin/.local/bin/oda-arc-run"
 echo "=== 2. Startup + --listen (3 runs, 11.8k-word doc) ==="
 for run in 1 2 3; do
     t0=$(date +%s%3N)
-    out=$(timeout 25 "$ARC" "$BIN" --listen --restore-no "$FIXTURE" 2>&1)
+    out=$(run_gui "$BIN" --listen --restore-no "$FIXTURE" 2>&1)
     t1=$(date +%s%3N)
     health=$(echo "$out" | grep -E '^health:' | tail -1 || true)
     echo "listen_run_$run: $((t1 - t0)) ms | $health"
@@ -162,13 +198,17 @@ done
 
 echo "=== 3. Live WebEngine Renderer Microbenchmark (--bench) ==="
 t0=$(date +%s%3N)
-bench_out=$(timeout 25 "$ARC" "$BIN" --bench "$FIXTURE" 2>&1)
+bench_out=$(run_gui "$BIN" --bench "$FIXTURE" 2>&1)
 t1=$(date +%s%3N)
 echo "bench_total_wall_ms: $((t1 - t0))"
 echo "$bench_out" | grep -E '^(bench_|health:)'
 
 echo "=== 4. Memory (RSS + PSS at t=4s on 11.8k-word doc) ==="
-setsid "$ARC" "$BIN" "$FIXTURE" >/dev/null 2>&1 &
+if [ -n "$ARC" ]; then
+    setsid "$ARC" "$BIN" "$FIXTURE" >/dev/null 2>&1 &
+else
+    setsid "$BIN" "$FIXTURE" >/dev/null 2>&1 &
+fi
 MEM_PGID=$!
 sleep 4
 for p in $(pgrep -g "$MEM_PGID" 2>/dev/null || true); do
