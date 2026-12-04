@@ -2851,6 +2851,22 @@ void MonasteryFrame::runSelfTestMode()
             "  const keepStrong = !!ed.querySelector('strong');"
             "  execCommand('undo');"
             "  const undoRA = ed.innerText.indexOf('qux') < 0 && ed.innerText.indexOf('Foo') >= 0;"
+            "  setContent('<h1>Chapter foo Title</h1><p>First paragraph with foo inside.</p>"
+            "<table><tbody><tr><th>Header foo</th><th>Value</th></tr><tr><td>Cell foo one</td><td>Cell two</td></tr></tbody></table>"
+            "<ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Task foo open</span></li>"
+            "<li class=\"task done\"><input type=\"checkbox\" checked contenteditable=\"false\"><span>Task foo done</span></li></ul>"
+            "<ul><li>Outer foo item<ul><li>Nested foo subitem</li></ul></li></ul>');"
+            "  const topTagsBefore = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const origText = ed.innerText;"
+            "  const raStruct = replaceAllText('foo', 'bar', false);"
+            "  const topTagsAfter = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const structReplacedAll = (raStruct.replaced === 8) && (ed.innerText.indexOf('foo') < 0) && (ed.innerText.indexOf('bar') >= 0);"
+            "  const nestedListIntact = !!ed.querySelector('ul li ul li');"
+            "  const tableIntact = ed.querySelectorAll('table tr').length === 2;"
+            "  const checklistIntact = ed.querySelectorAll('ul.checklist li.task input[type=checkbox]').length === 2;"
+            "  execCommand('undo');"
+            "  const topTagsUndo = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const undoStructOneStep = (ed.innerText === origText) && (topTagsUndo === topTagsBefore);"
             "  setContent('<p>Table test</p>');"
             "  insertTable(3, 2, true);"
             "  const tbl = ed.querySelector('table');"
@@ -2896,6 +2912,9 @@ void MonasteryFrame::runSelfTestMode()
             "           findCount: f1.total, r1Replaced: r1.replaced, afterR1HasBaz: afterR1.indexOf('baz') >= 0,"
             "           undoR1: undoR1, raCount: ra.replaced, afterRAHasQux: afterRA.indexOf('qux') >= 0,"
             "           keepStrong: keepStrong, undoRA: undoRA,"
+            "           topTagsBefore: topTagsBefore, topTagsAfter: topTagsAfter,"
+            "           structReplacedAll: structReplacedAll, nestedListIntact: nestedListIntact,"
+            "           tableIntact: tableIntact, checklistIntact: checklistIntact, undoStructOneStep: undoStructOneStep,"
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
             "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
             "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP };"
@@ -2932,6 +2951,16 @@ void MonasteryFrame::runSelfTestMode()
                                             && m.value(QStringLiteral("afterRAHasQux")).toBool()
                                             && m.value(QStringLiteral("keepStrong")).toBool());
                 chk("selftest_undo_replace_all", m.value(QStringLiteral("undoRA")).toBool());
+                chk("selftest_replace_all_struct_tags",
+                    m.value(QStringLiteral("topTagsBefore")).toString() == m.value(QStringLiteral("topTagsAfter")).toString()
+                    && m.value(QStringLiteral("topTagsBefore")).toString() == QStringLiteral("H1,P,TABLE,UL,UL"));
+                chk("selftest_replace_all_struct_content",
+                    m.value(QStringLiteral("structReplacedAll")).toBool()
+                    && m.value(QStringLiteral("nestedListIntact")).toBool()
+                    && m.value(QStringLiteral("tableIntact")).toBool()
+                    && m.value(QStringLiteral("checklistIntact")).toBool());
+                chk("selftest_replace_all_struct_undo_one",
+                    m.value(QStringLiteral("undoStructOneStep")).toBool());
                 chk("selftest_table_insert", m.value(QStringLiteral("tRows0")).toInt() == 3
                                              && m.value(QStringLiteral("tCols0")).toInt() == 2
                                              && m.value(QStringLiteral("tHasTh")).toBool());
