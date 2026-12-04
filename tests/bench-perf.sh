@@ -1,21 +1,103 @@
 #!/usr/bin/env bash
-# Repeatable performance benchmark for Monastery on a Linux desktop (or laptop).
-# Uses a synthetic 11k-word HTML fixture in /tmp; never touches user Docs/.
+# Repeatable headless performance benchmark for Monastery on a Linux desktop (or laptop).
+# Runs strictly on an isolated virtual X display (Xvfb/Xvnc, never on :0),
+# isolates all temp files/docs/extracted AppImage dirs in a single temp root,
+# and tears down its entire process group on EXIT.
 set -euo pipefail
+
+# Put this benchmark in its own process group so the EXIT trap can safely kill
+# the entire process group without affecting the caller.
+if [ "${MONASTERY_BENCH_PG_LEADER:-0}" != "1" ] && command -v setsid >/dev/null 2>&1; then
+    export MONASTERY_BENCH_PG_LEADER=1
+    exec setsid -w "$0" "$@"
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${1:-$ROOT/build/Monastery}"
-FIXTURE="/tmp/monastery_bench_large.html"
-DOCX_OUT="/tmp/monastery_bench_large.docx"
-RT_OUT="/tmp/monastery_bench_roundtrip.html"
-BENCH_DOCS="$(mktemp -d /tmp/monastery-bench-docs-XXXXXX)"
-trap 'rm -rf "$BENCH_DOCS"' EXIT
-export MONASTERY_DOCS_DIR="$BENCH_DOCS"
-
 if [ ! -x "$BIN" ]; then
     echo "ERROR: binary not found or not executable: $BIN" >&2
     exit 1
 fi
+
+BENCH_TMP="$(mktemp -d /tmp/monastery-bench-XXXXXX)"
+BENCH_DOCS="$BENCH_TMP/docs"
+BENCH_WORK_TMP="$BENCH_TMP/tmp"
+mkdir -p "$BENCH_DOCS" "$BENCH_WORK_TMP"
+export MONASTERY_DOCS_DIR="$BENCH_DOCS"
+export TMPDIR="$BENCH_WORK_TMP"
+
+FIXTURE="$BENCH_TMP/monastery_bench_large.html"
+DOCX_OUT="$BENCH_TMP/monastery_bench_large.docx"
+RT_OUT="$BENCH_TMP/monastery_bench_roundtrip.html"
+
+XSERVER_PID=""
+MEM_PGID=""
+SELF_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)"
+
+cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    if [ -n "$MEM_PGID" ]; then
+        kill -TERM -- -"$MEM_PGID" 2>/dev/null || true
+    fi
+    if [ -n "$XSERVER_PID" ]; then
+        kill -TERM "$XSERVER_PID" 2>/dev/null || true
+    fi
+    if [ "$SELF_PGID" = "$$" ]; then
+        trap '' TERM
+        kill -TERM -- -"$$" 2>/dev/null || true
+    fi
+    sleep 0.25
+    if [ -n "$MEM_PGID" ]; then
+        kill -KILL -- -"$MEM_PGID" 2>/dev/null || true
+    fi
+    if [ -n "$XSERVER_PID" ]; then
+        kill -KILL "$XSERVER_PID" 2>/dev/null || true
+    fi
+    rm -rf "$BENCH_TMP" 2>/dev/null || true
+    exit "$rc"
+}
+trap cleanup EXIT INT TERM HUP
+
+# Start an isolated virtual X display (prefer Xvfb; fall back to local-only Xvnc
+# with RFB disabled). Never touch the real desktop display (:0).
+pick_free_display() {
+    local d
+    for d in $(seq 91 125); do
+        if [ ! -e "/tmp/.X${d}-lock" ] && [ ! -S "/tmp/.X11-unix/X${d}" ]; then
+            echo "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+V_DISP="$(pick_free_display)"
+if command -v Xvfb >/dev/null 2>&1; then
+    Xvfb ":${V_DISP}" -screen 0 1280x960x24 -nolisten tcp >/dev/null 2>&1 &
+    XSERVER_PID=$!
+    XSERVER_KIND="Xvfb"
+elif command -v Xvnc >/dev/null 2>&1; then
+    Xvnc ":${V_DISP}" -SecurityTypes None -localhost -rfbport -1 -geometry 1280x960 -depth 24 >/dev/null 2>&1 &
+    XSERVER_PID=$!
+    XSERVER_KIND="Xvnc"
+else
+    echo "ERROR: neither Xvfb nor Xvnc is installed; refusing to run on real display" >&2
+    exit 1
+fi
+
+for _ in $(seq 1 40); do
+    if [ -S "/tmp/.X11-unix/X${V_DISP}" ]; then
+        break
+    fi
+    sleep 0.05
+done
+if ! kill -0 "$XSERVER_PID" 2>/dev/null || [ ! -S "/tmp/.X11-unix/X${V_DISP}" ]; then
+    echo "ERROR: virtual X server ($XSERVER_KIND :$V_DISP) failed to start" >&2
+    exit 1
+fi
+export DISPLAY=":${V_DISP}"
+echo "display: $DISPLAY ($XSERVER_KIND, isolated offscreen)"
 
 python3 - "$FIXTURE" <<'PY'
 import sys, re
@@ -51,7 +133,6 @@ words = len(re.sub(r"<[^>]+>", " ", html).split())
 print(f"fixture: {out} ({len(html)} bytes, ~{words} words)")
 PY
 
-RUN_ENV=()
 case "$BIN" in
     *.AppImage|*.appimage)
         ;;
@@ -87,10 +168,10 @@ echo "bench_total_wall_ms: $((t1 - t0))"
 echo "$bench_out" | grep -E '^(bench_|health:)'
 
 echo "=== 4. Memory (RSS + PSS at t=4s on 11.8k-word doc) ==="
-"$ARC" "$BIN" "$FIXTURE" >/dev/null 2>&1 &
-PID=$!
+setsid "$ARC" "$BIN" "$FIXTURE" >/dev/null 2>&1 &
+MEM_PGID=$!
 sleep 4
-for p in $(pgrep -f "Monastery|QtWebEngineProcess" || true); do
+for p in $(pgrep -g "$MEM_PGID" 2>/dev/null || true); do
     cmd=$(ps -p "$p" -o comm= 2>/dev/null || true)
     case "$cmd" in
         Monastery|QtWebEngineProc*)
@@ -101,6 +182,6 @@ for p in $(pgrep -f "Monastery|QtWebEngineProcess" || true); do
             ;;
     esac
 done
-kill "$PID" 2>/dev/null || true
-wait "$PID" 2>/dev/null || true
-pkill -f "$BIN $FIXTURE" 2>/dev/null || true
+kill -TERM -- -"$MEM_PGID" 2>/dev/null || true
+wait "$MEM_PGID" 2>/dev/null || true
+MEM_PGID=""
