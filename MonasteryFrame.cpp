@@ -3001,6 +3001,22 @@ void MonasteryFrame::runSelfTestMode()
             "  ls.removeAllRanges(); ls.addRange(cr);"
             "  const chkStyleRes = applyBlockStyle('h2');"
             "  const chkNoHeading = !chkStyleRes && !ed.querySelector('h2') && ed.querySelectorAll('ul.checklist li.task input[type=checkbox]').length === 1;"
+            "  setContent('<p>Intro</p><ul><li>Bullet</li></ul><table><tbody><tr><td>Cell</td></tr></tbody></table><p>Outro</p>');"
+            "  const saRange = document.createRange(); saRange.selectNodeContents(ed);"
+            "  ls.removeAllRanges(); ls.addRange(saRange);"
+            "  const saApplied = applyBlockStyle('h1');"
+            "  const saTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const saNoNestedList = !ed.querySelector('h1 ul') && !ed.querySelector('h1 table');"
+            "  execCommand('undo');"
+            "  const saUndoTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  setContent('<p>First</p><p>Second</p><p>Third</p>');"
+            "  const p3Range = document.createRange(); p3Range.selectNodeContents(ed);"
+            "  ls.removeAllRanges(); ls.addRange(p3Range);"
+            "  const p3Applied = applyBlockStyle('h2');"
+            "  const p3Tags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const p3NoBr = !ed.querySelector('h2 br');"
+            "  execCommand('undo');"
+            "  const p3UndoTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
             "  setContent('<p>Input event probe</p>');"
             "  const cleanBeforeInput = !window.monasteryDirty;"
             "  const revBeforeInput = window._monasteryRev || 0;"
@@ -3030,7 +3046,9 @@ void MonasteryFrame::runSelfTestMode()
             "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
             "           tUndoRow: tUndoRow, tUndoDelTable: tUndoDelTable, tGridColspan: tGridColspan, tGridUndo: tGridUndo,"
             "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP,"
-            "           liNoHeading: liNoHeading, chkNoHeading: chkNoHeading };"
+            "           liNoHeading: liNoHeading, chkNoHeading: chkNoHeading,"
+            "           saApplied: saApplied, saTags: saTags, saNoNestedList: saNoNestedList, saUndoTags: saUndoTags,"
+            "           p3Applied: p3Applied, p3Tags: p3Tags, p3NoBr: p3NoBr, p3UndoTags: p3UndoTags };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -3114,6 +3132,16 @@ void MonasteryFrame::runSelfTestMode()
                                                && m.value(QStringLiteral("styleP")).toBool());
                 chk("selftest_styles_noop_in_lists", m.value(QStringLiteral("liNoHeading")).toBool()
                                                      && m.value(QStringLiteral("chkNoHeading")).toBool());
+                chk("selftest_styles_select_all_skips_list_table",
+                    m.value(QStringLiteral("saApplied")).toBool()
+                    && m.value(QStringLiteral("saTags")).toString() == QStringLiteral("H1,UL,TABLE,H1")
+                    && m.value(QStringLiteral("saNoNestedList")).toBool()
+                    && m.value(QStringLiteral("saUndoTags")).toString() == QStringLiteral("P,UL,TABLE,P"));
+                chk("selftest_styles_three_paragraphs_no_merge",
+                    m.value(QStringLiteral("p3Applied")).toBool()
+                    && m.value(QStringLiteral("p3Tags")).toString() == QStringLiteral("H2,H2,H2")
+                    && m.value(QStringLiteral("p3NoBr")).toBool()
+                    && m.value(QStringLiteral("p3UndoTags")).toString() == QStringLiteral("P,P,P"));
                 chk("selftest_input_event_dirty", m.value(QStringLiteral("cleanBeforeInput")).toBool()
                                                   && m.value(QStringLiteral("cleanAfterArrow")).toBool()
                                                   && m.value(QStringLiteral("dirtyAfterInputEvent")).toBool());
