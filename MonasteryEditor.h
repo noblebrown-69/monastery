@@ -8,6 +8,8 @@
 #include <functional>
 #include "Theme.h"
 
+class QMenu;
+
 class MonasteryEditor : public QWidget {
     Q_OBJECT
 public:
@@ -22,6 +24,7 @@ public:
     void refreshHighlighter();
 
     QWebEngineView* webView() const { return m_webView; }
+    QMenu* createEditorContextMenu();
 
     void fetchHtml(const std::function<void(const QString &)> &callback);
     void fetchHtmlIfDirtySince(qint64 lastSavedRev,

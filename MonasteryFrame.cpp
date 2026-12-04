@@ -2920,6 +2920,35 @@ void MonasteryFrame::runSelfTestMode()
             "  const sAfterRedo = window.getSelection();"
             "  const rAfterRedo = (sAfterRedo && sAfterRedo.rangeCount > 0) ? sAfterRedo.getRangeAt(0) : null;"
             "  const caretRestoredRedo = !!(rAfterRedo && ed.children[1].contains(rAfterRedo.startContainer) && rAfterRedo.startOffset === 5);"
+            "  setContent('<p>foo </p>');"
+            "  const pPre = ed.querySelector('p');"
+            "  const rPre = document.createRange(); rPre.selectNodeContents(pPre); rPre.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(rPre);"
+            "  execCommand('insertText', 'AA');"
+            "  replaceAllText('foo', 'bar', false);"
+            "  execCommand('undo');"
+            "  const preUndo1 = ed.textContent.indexOf('foo') >= 0 && ed.textContent.indexOf('AA') >= 0;"
+            "  execCommand('undo');"
+            "  const preUndo2 = ed.textContent.indexOf('foo') >= 0 && ed.textContent.indexOf('AA') < 0;"
+            "  setContent('<p>foo </p>');"
+            "  replaceAllText('foo', 'bar', false);"
+            "  const pPost = ed.querySelector('p');"
+            "  const rPost = document.createRange(); rPost.selectNodeContents(pPost); rPost.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(rPost);"
+            "  execCommand('insertText', 'BB');"
+            "  execCommand('undo');"
+            "  execCommand('undo');"
+            "  const postAtOrig = ed.textContent.indexOf('foo') >= 0 && ed.textContent.indexOf('BB') < 0;"
+            "  execCommand('redo');"
+            "  execCommand('redo');"
+            "  const postRedoBoth = ed.textContent.indexOf('bar') >= 0 && ed.textContent.indexOf('BB') >= 0;"
+            "  setContent('<p>foo</p><ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Task</span></li></ul>');"
+            "  replaceAllText('foo', 'bar', false);"
+            "  const cbox = ed.querySelector('input[type=checkbox]');"
+            "  cbox.click();"
+            "  const chkNativeZero = (window._undoGroups.length > 0 && (window._undoGroups[window._undoGroups.length - 1].nativeAfter || 0) === 0);"
+            "  execCommand('undo');"
+            "  const chkUndoClean = ed.querySelector('p').textContent === 'foo';"
             "  setContent('<p>hello <b>world</b> again</p>');"
             "  const crossFind = findAndSelect('hello world', false, false);"
             "  const crossRep = replaceCurrent('hello world', 'greetings', false);"
@@ -3094,6 +3123,8 @@ void MonasteryFrame::runSelfTestMode()
             "           ra2500ReplacedAll: ra2500ReplacedAll, ra2500UndoneAll: ra2500UndoneAll, ra2500Ms: ra2500Ms,"
             "           afterUndoTail: afterUndoTail, afterUndoGroupPostEdit: afterUndoGroupPostEdit,"
             "           caretRestoredUndo: caretRestoredUndo, caretRestoredRedo: caretRestoredRedo,"
+            "           preUndo1: preUndo1, preUndo2: preUndo2, postAtOrig: postAtOrig, postRedoBoth: postRedoBoth,"
+            "           chkNativeZero: chkNativeZero, chkUndoClean: chkUndoClean,"
             "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
             "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
             "           crossParaTotal: crossParaFind.total,"
@@ -3168,6 +3199,36 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_snapshot_undo_preserves_caret",
                     m.value(QStringLiteral("caretRestoredUndo")).toBool()
                     && m.value(QStringLiteral("caretRestoredRedo")).toBool());
+                chk("selftest_undo_coherent_before_replace_all",
+                    m.value(QStringLiteral("preUndo1")).toBool()
+                    && m.value(QStringLiteral("preUndo2")).toBool());
+                chk("selftest_undo_redo_coherent_after_replace_all",
+                    m.value(QStringLiteral("postAtOrig")).toBool()
+                    && m.value(QStringLiteral("postRedoBoth")).toBool());
+                chk("selftest_checkbox_click_no_corrupt_undo",
+                    m.value(QStringLiteral("chkNativeZero")).toBool()
+                    && m.value(QStringLiteral("chkUndoClean")).toBool());
+                {
+                    bool ctxOk = (guard->m_editor->webView()->contextMenuPolicy() == Qt::CustomContextMenu);
+                    std::unique_ptr<QMenu> ctxMenu(guard->m_editor->createEditorContextMenu());
+                    if (ctxOk && ctxMenu) {
+                        QAction *rawUndo = guard->m_editor->webView()->pageAction(QWebEnginePage::Undo);
+                        QAction *rawRedo = guard->m_editor->webView()->pageAction(QWebEnginePage::Redo);
+                        bool hasCustomUndo = false, hasCustomRedo = false, hasRaw = false;
+                        for (QAction *a : ctxMenu->actions()) {
+                            if ((rawUndo && a == rawUndo) || (rawRedo && a == rawRedo))
+                                hasRaw = true;
+                            if (a->objectName() == QLatin1String("monasteryContextUndo"))
+                                hasCustomUndo = true;
+                            if (a->objectName() == QLatin1String("monasteryContextRedo"))
+                                hasCustomRedo = true;
+                        }
+                        ctxOk = hasCustomUndo && hasCustomRedo && !hasRaw;
+                    } else {
+                        ctxOk = false;
+                    }
+                    chk("selftest_context_menu_undo_redo", ctxOk);
+                }
                 chk("selftest_find_cross_node",
                     m.value(QStringLiteral("crossFindTotal")).toInt() == 1
                     && m.value(QStringLiteral("crossRepCount")).toInt() == 1
