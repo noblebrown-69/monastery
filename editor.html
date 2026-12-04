@@ -666,9 +666,18 @@ function _escapeRegex(s) {
 
 function _needleToPattern(needle) {
   const norm = String(needle).replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
-  return _escapeRegex(norm).replace(/ +/g, function(spaces) {
+  // Whitespace-only needles without explicit newlines must never match synthetic \n block boundaries.
+  if (norm.indexOf('\n') < 0 && norm.trim().length === 0) {
+    return _escapeRegex(norm);
+  }
+  const m = /^([ ]*)([\s\S]*?)([ ]*)$/.exec(norm);
+  const lead = m ? m[1] : '';
+  const core = m ? m[2] : norm;
+  const trail = m ? m[3] : '';
+  const corePat = _escapeRegex(core).replace(/ +/g, function(spaces) {
     return spaces.length === 1 ? '[ \\n]+' : '[ \\n]{' + spaces.length + ',}';
   });
+  return _escapeRegex(lead) + corePat + _escapeRegex(trail);
 }
 
 function _buildTextMap(root) {
@@ -717,17 +726,17 @@ function _offsetToPoint(segments, offset, isEnd) {
   if (!isEnd) {
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
-      if (!seg.node) continue;
-      if (seg.end > offset) {
-        return { node: seg.node, offset: Math.max(0, offset - seg.start) };
+      if (offset >= seg.start && offset < seg.end) {
+        if (!seg.node) return null;
+        return { node: seg.node, offset: offset - seg.start, segIdx: i };
       }
     }
   } else {
     for (let i = segments.length - 1; i >= 0; i--) {
       const seg = segments[i];
-      if (!seg.node) continue;
-      if (seg.start < offset) {
-        return { node: seg.node, offset: Math.min(seg.node.nodeValue.length, offset - seg.start) };
+      if (offset > seg.start && offset <= seg.end) {
+        if (!seg.node) return null;
+        return { node: seg.node, offset: Math.min(seg.node.nodeValue.length, offset - seg.start), segIdx: i };
       }
     }
   }
@@ -748,14 +757,31 @@ function _collectMatches(root, needle, matchCase) {
     }
     const startPt = _offsetToPoint(map.segments, m.index, false);
     const endPt = _offsetToPoint(map.segments, m.index + m[0].length, true);
-    if (startPt && endPt) {
-      matches.push({
-        startNode: startPt.node,
-        startOffset: startPt.offset,
-        endNode: endPt.node,
-        endOffset: endPt.offset
-      });
+    if (!startPt || !endPt) continue;
+    if (endPt.segIdx < startPt.segIdx) continue;
+    if (endPt.segIdx === startPt.segIdx && endPt.offset <= startPt.offset) continue;
+    let hasTextChars = false;
+    for (let si = startPt.segIdx; si <= endPt.segIdx; si++) {
+      const seg = map.segments[si];
+      if (seg && seg.node && seg.end > seg.start) {
+        hasTextChars = true;
+        break;
+      }
     }
+    if (!hasTextChars) continue;
+    const candidate = {
+      startNode: startPt.node,
+      startOffset: startPt.offset,
+      endNode: endPt.node,
+      endOffset: endPt.offset
+    };
+    try {
+      const checkRange = _matchToRange(candidate);
+      if (checkRange.collapsed) continue;
+    } catch (e) {
+      continue;
+    }
+    matches.push(candidate);
   }
   return matches;
 }
@@ -821,16 +847,21 @@ function replaceCurrent(needle, replacement, matchCase) {
   const ed = document.getElementById('editor');
   if (!ed || !needle) return { replaced: 0, remaining: 0 };
   const sel = window.getSelection();
-  let curText = (sel && sel.rangeCount > 0 && ed.contains(sel.getRangeAt(0).startContainer))
+  const curRange = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0) : null;
+  const validCur = !!(curRange && !curRange.collapsed
+    && ed.contains(curRange.startContainer) && ed.contains(curRange.endContainer));
+  const curText = validCur
     ? sel.toString().replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n') : '';
-  const eq = new RegExp('^' + _needleToPattern(needle) + '$', matchCase ? '' : 'i').test(curText);
+  const eq = validCur && curText.length > 0
+    && new RegExp('^' + _needleToPattern(needle) + '$', matchCase ? '' : 'i').test(curText);
   if (!eq) {
     const hit = findAndSelect(needle, false, matchCase);
     if (!hit.found) return { replaced: 0, remaining: 0 };
   }
+  if (!sel || sel.rangeCount === 0 || sel.getRangeAt(0).collapsed)
+    return { replaced: 0, remaining: 0 };
   ed.focus();
-  document.execCommand('insertText', false, replacement);
-  bumpRevision(true);
+  execCommand('insertText', replacement);
   const next = findAndSelect(needle, false, matchCase);
   return { replaced: 1, remaining: next.total, index: next.index };
 }
@@ -842,31 +873,40 @@ function replaceAllText(needle, replacement, matchCase) {
   if (!matches.length) return { replaced: 0 };
   const beforeHtml = ed.innerHTML;
   const rep = String(replacement == null ? '' : replacement);
+  let replaced = 0;
   window._inBatchEdit = true;
   for (let i = matches.length - 1; i >= 0; i--) {
     const m = matches[i];
     if (m.startNode === m.endNode && m.startNode.nodeType === 3) {
+      if (m.endOffset <= m.startOffset) continue;
       const v = m.startNode.nodeValue;
       m.startNode.nodeValue = v.slice(0, m.startOffset) + rep + v.slice(m.endOffset);
+      replaced++;
     } else if (m.startNode.nodeType === 3) {
+      const checkRange = _matchToRange(m);
+      if (checkRange.collapsed) continue;
       const tailRange = document.createRange();
       tailRange.setStart(m.startNode, m.startNode.nodeValue.length);
       tailRange.setEnd(m.endNode, m.endOffset);
       tailRange.deleteContents();
       const v = m.startNode.nodeValue;
       m.startNode.nodeValue = v.slice(0, m.startOffset) + rep;
+      replaced++;
     } else {
       const range = _matchToRange(m);
+      if (range.collapsed) continue;
       range.deleteContents();
       range.insertNode(document.createTextNode(rep));
+      replaced++;
     }
   }
   const afterHtml = ed.innerHTML;
-  _pushSnapshotUndo(beforeHtml, afterHtml);
+  if (replaced > 0)
+    _pushSnapshotUndo(beforeHtml, afterHtml);
   bumpRevision(true);
   window._inBatchEdit = false;
   window._selRev++;
-  return { replaced: matches.length };
+  return { replaced: replaced };
 }
 
 function applyTheme(t) {

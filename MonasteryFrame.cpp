@@ -2918,6 +2918,24 @@ void MonasteryFrame::runSelfTestMode()
             "  setContent('<p>foo\\u00a0bar and foo\\u00a0 bar</p>');"
             "  const nbspSingleFind = findAndSelect('foo bar', false, false);"
             "  const nbspDoubleFind = findAndSelect('foo  bar', false, false);"
+            "  setContent('<p>one two</p><p>three four</p><p>five</p>');"
+            "  const ws1RA = replaceAllText(' ', '_', false);"
+            "  const ws1Tags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const ws1Texts = Array.from(ed.children).map(function(el){ return el.textContent; }).join('|');"
+            "  setContent('<p>one two</p><p>three four</p><p>five</p>');"
+            "  const ws1RC1 = replaceCurrent(' ', '_', false);"
+            "  const ws1RC2 = replaceCurrent(' ', '_', false);"
+            "  const ws1RC3 = replaceCurrent(' ', '_', false);"
+            "  const ws1RCTexts = Array.from(ed.children).map(function(el){ return el.textContent; }).join('|');"
+            "  setContent('<p>a  b</p><p>c </p><p> d</p><p>e\\u00a0 f</p>');"
+            "  const ws2RA = replaceAllText('  ', '_', false);"
+            "  const ws2Tags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const ws2Texts = Array.from(ed.children).map(function(el){ return el.textContent; }).join('|');"
+            "  setContent('<p>the</p><p>the cat</p><table><tbody><tr><td>the</td><td>the dog</td></tr></tbody></table>');"
+            "  const wsTheRA = replaceAllText('the ', 'a ', false);"
+            "  const wsTheTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const wsTheTexts = [ed.children[0].textContent, ed.children[1].textContent,"
+            "                      ed.querySelectorAll('td')[0].textContent, ed.querySelectorAll('td')[1].textContent].join('|');"
             "  setContent('<p>\\u0130foo and \\u0130FOO</p>');"
             "  const dottedFind = findAndSelect('foo', false, false);"
             "  const dottedRA = replaceAllText('foo', 'bar', false);"
@@ -3066,6 +3084,10 @@ void MonasteryFrame::runSelfTestMode()
             "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
             "           crossParaTotal: crossParaFind.total,"
             "           nbspSingleTotal: nbspSingleFind.total, nbspDoubleTotal: nbspDoubleFind.total,"
+            "           ws1Replaced: ws1RA.replaced, ws1Tags: ws1Tags, ws1Texts: ws1Texts,"
+            "           ws1RC3Rep: ws1RC3.replaced, ws1RCTexts: ws1RCTexts,"
+            "           ws2Replaced: ws2RA.replaced, ws2Tags: ws2Tags, ws2Texts: ws2Texts,"
+            "           wsTheReplaced: wsTheRA.replaced, wsTheTags: wsTheTags, wsTheTexts: wsTheTexts,"
             "           dottedFindTotal: dottedFind.total, dottedRACount: dottedRA.replaced,"
             "           dottedAfter: dottedAfter, dottedUndo: dottedUndo,"
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
@@ -3139,6 +3161,20 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_find_nbsp",
                     m.value(QStringLiteral("nbspSingleTotal")).toInt() == 2
                     && m.value(QStringLiteral("nbspDoubleTotal")).toInt() == 1);
+                chk("selftest_replace_ws_single_space",
+                    m.value(QStringLiteral("ws1Replaced")).toInt() == 2
+                    && m.value(QStringLiteral("ws1Tags")).toString() == QStringLiteral("P,P,P")
+                    && m.value(QStringLiteral("ws1Texts")).toString() == QStringLiteral("one_two|three_four|five")
+                    && m.value(QStringLiteral("ws1RC3Rep")).toInt() == 0
+                    && m.value(QStringLiteral("ws1RCTexts")).toString() == QStringLiteral("one_two|three_four|five"));
+                chk("selftest_replace_ws_double_space",
+                    m.value(QStringLiteral("ws2Replaced")).toInt() == 2
+                    && m.value(QStringLiteral("ws2Tags")).toString() == QStringLiteral("P,P,P,P")
+                    && m.value(QStringLiteral("ws2Texts")).toString() == QStringLiteral("a_b|c | d|e_f"));
+                chk("selftest_replace_ws_trailing_space_blocks_tables",
+                    m.value(QStringLiteral("wsTheReplaced")).toInt() == 2
+                    && m.value(QStringLiteral("wsTheTags")).toString() == QStringLiteral("P,P,TABLE")
+                    && m.value(QStringLiteral("wsTheTexts")).toString() == QStringLiteral("the|a cat|the|a dog"));
                 chk("selftest_find_unicode_dotted_i",
                     m.value(QStringLiteral("dottedFindTotal")).toInt() == 2
                     && m.value(QStringLiteral("dottedRACount")).toInt() == 2
