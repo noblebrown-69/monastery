@@ -301,6 +301,69 @@ function _focusCell(cell) {
   } catch (e) {}
 }
 
+function _buildTableGrid(table) {
+  const rows = Array.from(table.rows);
+  const grid = [];
+  let maxCols = 0;
+  for (let r = 0; r < rows.length; r++) {
+    if (!grid[r]) grid[r] = [];
+    let col = 0;
+    const cells = Array.from(rows[r].cells);
+    for (let i = 0; i < cells.length; i++) {
+      while (grid[r][col]) col++;
+      const cell = cells[i];
+      const cs = Math.max(1, cell.colSpan || 1);
+      const rs = Math.max(1, cell.rowSpan || 1);
+      const entry = { cell: cell, originRow: r, originCol: col, colSpan: cs, rowSpan: rs };
+      for (let dr = 0; dr < rs; dr++) {
+        if (!grid[r + dr]) grid[r + dr] = [];
+        for (let dc = 0; dc < cs; dc++) {
+          grid[r + dr][col + dc] = entry;
+        }
+      }
+      col += cs;
+    }
+    if (col > maxCols) maxCols = col;
+  }
+  return { grid: grid, maxCols: maxCols, rowCount: rows.length };
+}
+
+function _commitTableReplace(table, newHtml, focusRowIdx, focusColIdx) {
+  const ed = document.getElementById('editor');
+  if (!ed || !table) return false;
+  const tableIdx = Array.from(ed.querySelectorAll('table')).indexOf(table);
+  ed.focus();
+  const range = document.createRange();
+  range.selectNode(table);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  if (!newHtml) {
+    document.execCommand('delete', false, null);
+    if (ed.contains(table)) {
+      const r2 = document.createRange();
+      r2.selectNode(table);
+      sel.removeAllRanges();
+      sel.addRange(r2);
+      document.execCommand('insertHTML', false, '');
+    }
+  } else {
+    document.execCommand('insertHTML', false, newHtml);
+    const tables = ed.querySelectorAll('table');
+    const liveTable = (tableIdx >= 0 && tables[tableIdx]) ? tables[tableIdx] : tables[0];
+    if (liveTable && liveTable.rows.length > 0) {
+      const rIdx = Math.max(0, Math.min(focusRowIdx, liveTable.rows.length - 1));
+      const targetRow = liveTable.rows[rIdx];
+      if (targetRow && targetRow.cells.length > 0) {
+        const cIdx = Math.max(0, Math.min(focusColIdx, targetRow.cells.length - 1));
+        _focusCell(targetRow.cells[cIdx]);
+      }
+    }
+  }
+  bumpRevision(true);
+  return true;
+}
+
 function tableOp(op) {
   const cell = _currentTableCell();
   if (!cell) return false;
@@ -308,68 +371,131 @@ function tableOp(op) {
   if (!row || row.tagName !== 'TR') return false;
   const table = cell.closest('table');
   if (!table) return false;
-  const colIdx = cell.cellIndex;
-  const rowIdx = row.rowIndex;
-  const rows = Array.from(table.rows);
+
+  const origRowIdx = row.rowIndex;
+  const origCellIdx = cell.cellIndex;
+
   if (op === 'deleteTable') {
-    table.remove();
-    bumpRevision(true);
-    return true;
+    return _commitTableReplace(table, '', 0, 0);
   }
+
+  const clone = table.cloneNode(true);
+  const cloneCell = (clone.rows[origRowIdx] && clone.rows[origRowIdx].cells[origCellIdx])
+    ? clone.rows[origRowIdx].cells[origCellIdx] : null;
+  if (!cloneCell) return false;
+
+  const info = _buildTableGrid(clone);
+  const grid = info.grid;
+  const maxCols = Math.max(1, info.maxCols);
+  let targetRow = origRowIdx;
+  let targetCol = origCellIdx;
+  let targetColSpan = Math.max(1, cloneCell.colSpan || 1);
+  for (let c = 0; c < (grid[origRowIdx] ? grid[origRowIdx].length : 0); c++) {
+    const e = grid[origRowIdx][c];
+    if (e && e.cell === cloneCell && e.originRow === origRowIdx) {
+      targetCol = e.originCol;
+      targetColSpan = e.colSpan;
+      break;
+    }
+  }
+
   if (op === 'addRowAbove' || op === 'addRowBelow') {
+    const refRow = clone.rows[targetRow];
     const newRow = document.createElement('tr');
-    const colCount = Math.max(1, row.cells.length);
-    for (let i = 0; i < colCount; i++) {
+    for (let c = 0; c < maxCols; c++) {
       const td = document.createElement('td');
       td.innerHTML = '&nbsp;';
       newRow.appendChild(td);
     }
-    if (op === 'addRowAbove') row.parentNode.insertBefore(newRow, row);
-    else row.parentNode.insertBefore(newRow, row.nextSibling);
-    _focusCell(newRow.cells[Math.min(colIdx, newRow.cells.length - 1)]);
-    bumpRevision(true);
-    return true;
-  }
-  if (op === 'deleteRow') {
-    if (rows.length <= 1) {
-      table.remove();
+    if (op === 'addRowAbove') {
+      refRow.parentNode.insertBefore(newRow, refRow);
+      return _commitTableReplace(table, clone.outerHTML, targetRow, targetCol);
     } else {
-      row.remove();
-      const rem = table.rows;
-      const targetRow = rem[Math.min(rowIdx, rem.length - 1)];
-      if (targetRow && targetRow.cells.length)
-        _focusCell(targetRow.cells[Math.min(colIdx, targetRow.cells.length - 1)]);
+      refRow.parentNode.insertBefore(newRow, refRow.nextSibling);
+      return _commitTableReplace(table, clone.outerHTML, targetRow + 1, targetCol);
     }
-    bumpRevision(true);
-    return true;
   }
+
+  if (op === 'deleteRow') {
+    if (info.rowCount <= 1) {
+      return _commitTableReplace(table, '', 0, 0);
+    }
+    clone.rows[targetRow].remove();
+    return _commitTableReplace(table, clone.outerHTML, Math.min(targetRow, clone.rows.length - 1), targetCol);
+  }
+
   if (op === 'addColLeft' || op === 'addColRight') {
-    rows.forEach(function(r) {
-      const refCell = r.cells[colIdx] || null;
-      const isHeaderRow = r.cells.length > 0 && r.cells[0].tagName === 'TH';
+    const insertCol = (op === 'addColLeft') ? targetCol : (targetCol + targetColSpan);
+    const expanded = new Set();
+    for (let r = 0; r < clone.rows.length; r++) {
+      const tr = clone.rows[r];
+      const rowGrid = grid[r] || [];
+      const isHeaderRow = tr.cells.length > 0 && tr.cells[0].tagName === 'TH';
+      const occupying = rowGrid[insertCol];
+      if (occupying && occupying.originCol < insertCol && occupying.originCol + occupying.colSpan > insertCol) {
+        if (!expanded.has(occupying.cell)) {
+          occupying.cell.colSpan = (occupying.cell.colSpan || 1) + 1;
+          expanded.add(occupying.cell);
+        }
+        continue;
+      }
+      // Find first DOM cell in this row whose logical originCol >= insertCol
+      let refDomCell = null;
+      let logicalEnd = 0;
+      for (let c = 0; c < rowGrid.length; c++) {
+        const e = rowGrid[c];
+        if (!e) continue;
+        logicalEnd = Math.max(logicalEnd, c + 1);
+        if (e.originRow === r && e.originCol >= insertCol && !refDomCell) {
+          refDomCell = e.cell;
+        }
+      }
+      // Pad ragged short rows up to insertCol so the new column aligns logically
+      if (!refDomCell && logicalEnd < insertCol) {
+        for (let p = logicalEnd; p < insertCol; p++) {
+          const pad = document.createElement(isHeaderRow ? 'th' : 'td');
+          pad.innerHTML = '&nbsp;';
+          tr.appendChild(pad);
+        }
+      }
       const nc = document.createElement(isHeaderRow ? 'th' : 'td');
       nc.innerHTML = '&nbsp;';
-      if (op === 'addColLeft') r.insertBefore(nc, refCell);
-      else r.insertBefore(nc, refCell ? refCell.nextSibling : null);
-    });
-    bumpRevision(true);
-    return true;
-  }
-  if (op === 'deleteCol') {
-    const maxCols = rows.reduce(function(acc, r) { return Math.max(acc, r.cells.length); }, 0);
-    if (maxCols <= 1) {
-      table.remove();
-    } else {
-      rows.forEach(function(r) {
-        if (r.cells[colIdx]) r.deleteCell(colIdx);
-      });
-      const targetRow = table.rows[Math.min(rowIdx, table.rows.length - 1)];
-      if (targetRow && targetRow.cells.length)
-        _focusCell(targetRow.cells[Math.min(colIdx, targetRow.cells.length - 1)]);
+      tr.insertBefore(nc, refDomCell);
     }
-    bumpRevision(true);
-    return true;
+    return _commitTableReplace(table, clone.outerHTML, targetRow, insertCol);
   }
+
+  if (op === 'deleteCol') {
+    if (maxCols <= 1) {
+      return _commitTableReplace(table, '', 0, 0);
+    }
+    const shrunk = new Set();
+    const toRemove = new Set();
+    for (let r = 0; r < clone.rows.length; r++) {
+      const rowGrid = grid[r] || [];
+      const e = rowGrid[targetCol];
+      if (!e) continue;
+      if (e.colSpan > 1) {
+        if (!shrunk.has(e.cell)) {
+          const nextSpan = e.colSpan - 1;
+          if (nextSpan <= 1) e.cell.removeAttribute('colspan');
+          else e.cell.colSpan = nextSpan;
+          shrunk.add(e.cell);
+        }
+      } else {
+        toRemove.add(e.cell);
+      }
+    }
+    toRemove.forEach(function(c) { c.remove(); });
+    Array.from(clone.rows).forEach(function(tr) {
+      if (tr.cells.length === 0) tr.remove();
+    });
+    if (clone.rows.length === 0) {
+      return _commitTableReplace(table, '', 0, 0);
+    }
+    return _commitTableReplace(table, clone.outerHTML, Math.min(targetRow, clone.rows.length - 1), Math.max(0, targetCol - 1));
+  }
+
   return false;
 }
 function execCommand(cmd, val) {

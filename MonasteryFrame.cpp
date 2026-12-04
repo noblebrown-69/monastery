@@ -1400,6 +1400,16 @@ void MonasteryFrame::onInsertTable() {
 void MonasteryFrame::onTableOp(const QString &op) {
     if (isMarkdownMode())
         return;
+    if (op == QLatin1String("deleteTable") && !listenModeEnabled()) {
+        const auto reply = QMessageBox::question(
+            this,
+            QStringLiteral("Delete Table"),
+            QStringLiteral("Delete the entire table?"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (reply != QMessageBox::Yes)
+            return;
+    }
     m_editor->tableOperation(op, [this, guard = QPointer<MonasteryFrame>(this)](bool ok) {
         if (!guard) return;
         if (!ok)
@@ -2889,23 +2899,52 @@ void MonasteryFrame::runSelfTestMode()
             "  const tHasTh = !!(tbl && tbl.querySelector('th'));"
             "  let tRows1 = 0, tCols1 = 0, tRows2 = 0, tCols2 = 0, tDeleted = false;"
             "  if (tbl && tbl.rows[1] && tbl.rows[1].cells[0]) {"
-            "    const tr = document.createRange();"
-            "    tr.selectNodeContents(tbl.rows[1].cells[0]);"
-            "    tr.collapse(true);"
-            "    const ts = window.getSelection();"
-            "    ts.removeAllRanges(); ts.addRange(tr);"
+            "    _focusCell(tbl.rows[1].cells[0]);"
             "    tableOp('addRowBelow');"
-            "    tRows1 = tbl.rows.length;"
+            "    let curT = ed.querySelector('table');"
+            "    tRows1 = curT ? curT.rows.length : 0;"
             "    tableOp('addColRight');"
-            "    tCols1 = tbl.rows[1].cells.length;"
+            "    curT = ed.querySelector('table');"
+            "    tCols1 = (curT && curT.rows[1]) ? curT.rows[1].cells.length : 0;"
             "    tableOp('deleteRow');"
-            "    tRows2 = tbl.rows.length;"
-            "    tr.selectNodeContents(tbl.rows[1].cells[0]); tr.collapse(true);"
-            "    ts.removeAllRanges(); ts.addRange(tr);"
+            "    curT = ed.querySelector('table');"
+            "    tRows2 = curT ? curT.rows.length : 0;"
+            "    if (curT && curT.rows[1] && curT.rows[1].cells[0]) _focusCell(curT.rows[1].cells[0]);"
             "    tableOp('deleteCol');"
-            "    tCols2 = tbl.rows[1].cells.length;"
+            "    curT = ed.querySelector('table');"
+            "    tCols2 = (curT && curT.rows[1]) ? curT.rows[1].cells.length : 0;"
             "    tableOp('deleteTable');"
             "    tDeleted = !ed.querySelector('table');"
+            "  }"
+            "  setContent('<p>UndoTable</p><table><tbody><tr><th colspan=\"2\">Merged</th><th>C</th></tr><tr><td>A1</td></tr><tr><td>A2</td><td>B2</td><td>C2</td></tr></tbody></table><p>End</p>');"
+            "  const gTbl = ed.querySelector('table');"
+            "  let tUndoRow = false, tUndoDelTable = false, tGridColspan = false, tGridUndo = false;"
+            "  if (gTbl) {"
+            "    _focusCell(gTbl.rows[2].cells[1]);"
+            "    tableOp('addRowBelow');"
+            "    const afterAddRow = ed.querySelector('table') ? ed.querySelector('table').rows.length : 0;"
+            "    execCommand('undo');"
+            "    tUndoRow = (afterAddRow === 4) && (ed.querySelector('table') && ed.querySelector('table').rows.length === 3);"
+            "    const t2 = ed.querySelector('table');"
+            "    if (t2 && t2.rows[2] && t2.rows[2].cells[1]) {"
+            "      _focusCell(t2.rows[2].cells[1]);"
+            "      tableOp('deleteCol');"
+            "      const tDel = ed.querySelector('table');"
+            "      const mergedSpan = (tDel && tDel.rows[0] && tDel.rows[0].cells[0]) ? tDel.rows[0].cells[0].colSpan : -1;"
+            "      const raggedKept = (tDel && tDel.rows[1] && tDel.rows[1].cells.length === 1 && tDel.rows[1].cells[0].textContent.trim() === 'A1');"
+            "      const row2Cells = (tDel && tDel.rows[2]) ? Array.from(tDel.rows[2].cells).map(function(c){ return c.textContent.trim(); }).join(',') : '';"
+            "      tGridColspan = (mergedSpan === 1) && raggedKept && (row2Cells === 'A2,C2');"
+            "      execCommand('undo');"
+            "      const tRest = ed.querySelector('table');"
+            "      tGridUndo = !!(tRest && tRest.rows[0].cells[0].colSpan === 2 && tRest.rows[2].cells.length === 3);"
+            "      if (tRest && tRest.rows[2] && tRest.rows[2].cells[0]) {"
+            "        _focusCell(tRest.rows[2].cells[0]);"
+            "        tableOp('deleteTable');"
+            "        const gone = !ed.querySelector('table');"
+            "        execCommand('undo');"
+            "        tUndoDelTable = gone && !!ed.querySelector('table');"
+            "      }"
+            "    }"
             "  }"
             "  setContent('<p>Heading Sample Words</p>');"
             "  const wcBefore = getWordCount();"
@@ -2936,6 +2975,7 @@ void MonasteryFrame::runSelfTestMode()
             "           dottedAfter: dottedAfter, dottedUndo: dottedUndo,"
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
             "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
+            "           tUndoRow: tUndoRow, tUndoDelTable: tUndoDelTable, tGridColspan: tGridColspan, tGridUndo: tGridUndo,"
             "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP };"
             "})()"
         );
@@ -3000,6 +3040,10 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_table_del_ops", m.value(QStringLiteral("tRows2")).toInt() == 3
                                               && m.value(QStringLiteral("tCols2")).toInt() == 2
                                               && m.value(QStringLiteral("tDeleted")).toBool());
+                chk("selftest_table_undo_ops", m.value(QStringLiteral("tUndoRow")).toBool()
+                                               && m.value(QStringLiteral("tUndoDelTable")).toBool());
+                chk("selftest_table_grid_colspan", m.value(QStringLiteral("tGridColspan")).toBool()
+                                                   && m.value(QStringLiteral("tGridUndo")).toBool());
                 chk("selftest_styles_h1_h3_p", m.value(QStringLiteral("styleH1")).toBool()
                                                && m.value(QStringLiteral("styleH2")).toBool()
                                                && m.value(QStringLiteral("styleH3")).toBool()
