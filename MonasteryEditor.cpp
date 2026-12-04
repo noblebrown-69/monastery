@@ -27,6 +27,7 @@ struct FontProbe {
     int pt = 0;
     QString caretFamily;
     int caretPt = 0;
+    QString block;
     bool found = false;
 };
 
@@ -47,6 +48,7 @@ static FontProbe parseFontProbe(const QVariant &result)
     p.pt = m.value(QStringLiteral("pt")).toInt();
     p.caretFamily = m.value(QStringLiteral("caretFamily")).toString().trimmed();
     p.caretPt = m.value(QStringLiteral("caretPt")).toInt();
+    p.block = m.value(QStringLiteral("block")).toString().trimmed().toLower();
     p.found = m.value(QStringLiteral("found")).toBool();
     if (p.caretFamily.isEmpty())
         p.caretFamily = p.family;
@@ -177,6 +179,10 @@ void MonasteryEditor::handleFontProbeResult(const QVariant &result)
     if (!result.isValid() || result.isNull())
         return;
     const FontProbe p = parseFontProbe(result);
+    if (!p.block.isEmpty() && p.block != m_cachedSelBlock) {
+        m_cachedSelBlock = p.block;
+        emit selectionStyleChanged(p.block);
+    }
     if (p.family.isEmpty() && p.pt <= 0)
         return;
     if (p.family == m_cachedSelFamily && p.pt == m_cachedSelPt)
@@ -494,6 +500,14 @@ void MonasteryEditor::applyFontFamily(const QString &name)
 {
     if (!m_isLoaded) return;
     m_webView->page()->runJavaScript(QString("applyFontFamily(%1);").arg(jsStringLiteral(name)));
+    markDirty();
+}
+
+void MonasteryEditor::applyBlockStyle(const QString &tag)
+{
+    if (!m_isLoaded) return;
+    m_webView->page()->runJavaScript(
+        QStringLiteral("if (typeof applyBlockStyle==='function') applyBlockStyle(%1);").arg(jsStringLiteral(tag)));
     markDirty();
 }
 
