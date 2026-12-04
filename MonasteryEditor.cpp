@@ -1,6 +1,8 @@
 #include "MonasteryEditor.h"
 
 #include <QVBoxLayout>
+#include <QMenu>
+#include <QAction>
 #include <QWebEngineView>
 #include <QWebEnginePage>
 #include <QWebEngineSettings>
@@ -140,6 +142,14 @@ MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent)
 
     m_webView->load(QUrl("qrc:/editor.html"));
     m_webView->setStyleSheet("QWebEngineView { background: #3C2F2F; border: none; }");
+    m_webView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_webView, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        QMenu *menu = createEditorContextMenu();
+        if (!menu)
+            return;
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->popup(m_webView->mapToGlobal(pos));
+    });
 
     layout->addWidget(m_webView);
     setLayout(layout);
@@ -307,6 +317,67 @@ void MonasteryEditor::tableOperation(const QString &op, const std::function<void
             if (callback)
                 callback(ok);
         });
+}
+
+QMenu *MonasteryEditor::createEditorContextMenu()
+{
+    QMenu *menu = nullptr;
+    if (m_webView->lastContextMenuRequest())
+        menu = m_webView->createStandardContextMenu();
+    if (!menu) {
+        menu = new QMenu(this);
+        if (QAction *cutAct = m_webView->pageAction(QWebEnginePage::Cut))
+            menu->addAction(cutAct);
+        if (QAction *copyAct = m_webView->pageAction(QWebEnginePage::Copy))
+            menu->addAction(copyAct);
+        if (QAction *pasteAct = m_webView->pageAction(QWebEnginePage::Paste))
+            menu->addAction(pasteAct);
+        menu->addSeparator();
+        if (QAction *selAllAct = m_webView->pageAction(QWebEnginePage::SelectAll))
+            menu->addAction(selAllAct);
+    }
+
+    QAction *rawUndo = m_webView->pageAction(QWebEnginePage::Undo);
+    QAction *rawRedo = m_webView->pageAction(QWebEnginePage::Redo);
+
+    QAction *customUndo = new QAction(tr("Undo"), menu);
+    customUndo->setObjectName(QStringLiteral("monasteryContextUndo"));
+    customUndo->setShortcut(QKeySequence::Undo);
+    connect(customUndo, &QAction::triggered, this, [this]() {
+        execCommand(QStringLiteral("undo"));
+    });
+
+    QAction *customRedo = new QAction(tr("Redo"), menu);
+    customRedo->setObjectName(QStringLiteral("monasteryContextRedo"));
+    customRedo->setShortcut(QKeySequence::Redo);
+    connect(customRedo, &QAction::triggered, this, [this]() {
+        execCommand(QStringLiteral("redo"));
+    });
+
+    const QList<QAction *> acts = menu->actions();
+    bool insertedUndo = false;
+    bool insertedRedo = false;
+    for (QAction *a : acts) {
+        if (rawUndo && a == rawUndo) {
+            menu->insertAction(a, customUndo);
+            menu->removeAction(a);
+            insertedUndo = true;
+        } else if (rawRedo && a == rawRedo) {
+            menu->insertAction(a, customRedo);
+            menu->removeAction(a);
+            insertedRedo = true;
+        }
+    }
+    if (!insertedUndo || !insertedRedo) {
+        QAction *first = menu->actions().isEmpty() ? nullptr : menu->actions().first();
+        if (!insertedUndo)
+            menu->insertAction(first, customUndo);
+        if (!insertedRedo)
+            menu->insertAction(first, customRedo);
+        if (first)
+            menu->insertSeparator(first);
+    }
+    return menu;
 }
 
 void MonasteryEditor::execCommand(const QString &cmd, const QString &value)
