@@ -215,6 +215,44 @@ for ext in ("docx", "html", "md"):
     if mode != 0o600:
         raise SystemExit(f"FAIL: {ext} permissions changed from 0o600 to {oct(mode)}")
 print("ok: symlinks and 0600 permissions preserved for DOCX, HTML, and MD")
+
+# Verify read-only existing files (0444) in a writable directory are refused and untouched (DOCX & HTML)
+ro_file_dir = os.path.join(root, "ro_file")
+os.makedirs(ro_file_dir, exist_ok=True)
+import hashlib
+for ext in ("docx", "html"):
+    ro_f = os.path.join(ro_file_dir, f"readonly.{ext}")
+    subprocess.check_call([bin_path, "--convert", fixture, ro_f], stdout=subprocess.DEVNULL)
+    orig_hash = hashlib.sha256(open(ro_f, "rb").read()).hexdigest()
+    os.chmod(ro_f, 0o444)
+    rc = subprocess.call([bin_path, "--convert", fixture, ro_f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.chmod(ro_f, 0o644)
+    if rc == 0:
+        raise SystemExit(f"FAIL: overwriting read-only {ext} unexpectedly succeeded")
+    after_hash = hashlib.sha256(open(ro_f, "rb").read()).hexdigest()
+    if after_hash != orig_hash:
+        raise SystemExit(f"FAIL: read-only {ext} content changed after refused overwrite")
+print("ok: read-only (0444) DOCX and HTML files refused and preserved untouched")
+
+# Verify dangling symlinks create the target and preserve the symlink (DOCX, HTML, MD),
+# and circular symlinks fail cleanly without clobbering the symlink.
+dang_dir = os.path.join(root, "dangling")
+os.makedirs(dang_dir, exist_ok=True)
+for ext in ("docx", "html", "md"):
+    target_f = os.path.join(dang_dir, f"target.{ext}")
+    link_f = os.path.join(dang_dir, f"link.{ext}")
+    os.symlink(f"target.{ext}", link_f)
+    subprocess.check_call([bin_path, "--convert", fixture, link_f], stdout=subprocess.DEVNULL)
+    if not os.path.islink(link_f) or not os.path.isfile(target_f):
+        raise SystemExit(f"FAIL: dangling {ext} symlink not preserved or target not created")
+loop_a = os.path.join(dang_dir, "loop_a.docx")
+loop_b = os.path.join(dang_dir, "loop_b.docx")
+os.symlink(loop_b, loop_a)
+os.symlink(loop_a, loop_b)
+rc_loop = subprocess.call([bin_path, "--convert", fixture, loop_a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if rc_loop == 0 or not os.path.islink(loop_a):
+    raise SystemExit("FAIL: circular symlink should fail cleanly without clobbering symlink")
+print("ok: dangling symlinks preserved (DOCX/HTML/MD) and circular symlinks refused cleanly")
 PY
 
 echo "=== [4/6] Autosave restore (--restore-yes & --restore-no) ==="
