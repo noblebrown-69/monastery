@@ -2714,6 +2714,7 @@ void MonasteryFrame::emitListenHealth(const QString &openedPath, const QString &
 
     listenLogPrinters();
 
+    listenLog("version", QCoreApplication::applicationVersion());
     listenLog("still_running", QStringLiteral("yes"));
     listenLog("health", healthOk ? QStringLiteral("ok") : QStringLiteral("fail"));
 }
