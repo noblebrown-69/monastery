@@ -2946,9 +2946,18 @@ void MonasteryFrame::runSelfTestMode()
             "  replaceAllText('foo', 'bar', false);"
             "  const cbox = ed.querySelector('input[type=checkbox]');"
             "  cbox.click();"
-            "  const chkNativeZero = (window._undoGroups.length > 0 && (window._undoGroups[window._undoGroups.length - 1].nativeAfter || 0) === 0);"
+            "  const chkNativeZero = (getUndoHistoryStats().undoDepth === 1);"
             "  execCommand('undo');"
             "  const chkUndoClean = ed.querySelector('p').textContent === 'foo';"
+            "  const bigChunk = '<p>' + 'alpha '.repeat(50000) + 'TOKEN_A</p>';"
+            "  setContent(bigChunk);"
+            "  for (let bi = 0; bi < 35; bi++) {"
+            "    if (bi % 2 === 0) replaceAllText('TOKEN_A', 'TOKEN_B', true);"
+            "    else replaceAllText('TOKEN_B', 'TOKEN_A', true);"
+            "  }"
+            "  const memStats = (typeof getUndoHistoryStats === 'function') ? getUndoHistoryStats() : null;"
+            "  execCommand('undo');"
+            "  const memUndoWorks = ed.textContent.indexOf('TOKEN_A') >= 0;"
             "  setContent('<p>hello <b>world</b> again</p>');"
             "  const crossFind = findAndSelect('hello world', false, false);"
             "  const crossRep = replaceCurrent('hello world', 'greetings', false);"
@@ -3125,6 +3134,11 @@ void MonasteryFrame::runSelfTestMode()
             "           caretRestoredUndo: caretRestoredUndo, caretRestoredRedo: caretRestoredRedo,"
             "           preUndo1: preUndo1, preUndo2: preUndo2, postAtOrig: postAtOrig, postRedoBoth: postRedoBoth,"
             "           chkNativeZero: chkNativeZero, chkUndoClean: chkUndoClean,"
+            "           memDedup: !!(memStats && memStats.deduplicated),"
+            "           memBytes: memStats ? memStats.totalBytes : 999999999,"
+            "           memMaxBytes: memStats ? memStats.maxBytes : 0,"
+            "           memUndoDepth: memStats ? memStats.undoDepth : 0,"
+            "           memUndoWorks: memUndoWorks,"
             "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
             "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
             "           crossParaTotal: crossParaFind.total,"
@@ -3208,6 +3222,12 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_checkbox_click_no_corrupt_undo",
                     m.value(QStringLiteral("chkNativeZero")).toBool()
                     && m.value(QStringLiteral("chkUndoClean")).toBool());
+                chk("selftest_undo_memory_dedup_and_cap",
+                    m.value(QStringLiteral("memDedup")).toBool()
+                    && m.value(QStringLiteral("memMaxBytes")).toLongLong() > 0
+                    && m.value(QStringLiteral("memBytes")).toLongLong() <= m.value(QStringLiteral("memMaxBytes")).toLongLong()
+                    && m.value(QStringLiteral("memUndoDepth")).toInt() >= 1
+                    && m.value(QStringLiteral("memUndoWorks")).toBool());
                 {
                     bool ctxOk = (guard->m_editor->webView()->contextMenuPolicy() == Qt::CustomContextMenu);
                     std::unique_ptr<QMenu> ctxMenu(guard->m_editor->createEditorContextMenu());
