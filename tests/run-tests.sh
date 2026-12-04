@@ -13,7 +13,35 @@ fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${1:-$ROOT/build/Monastery}"
-ARC="$HOME/.local/bin/oda-arc-run"
+if [ "${ODA_ARC_RUN+set}" = "set" ]; then
+    ARC="$ODA_ARC_RUN"
+else
+    ARC="$(command -v oda-arc-run 2>/dev/null || echo "$HOME/.local/bin/oda-arc-run")"
+fi
+if [ -n "$ARC" ] && [ ! -x "$ARC" ]; then
+    echo "ERROR: oda-arc-run not found or not executable: $ARC (set ODA_ARC_RUN to configure)" >&2
+    exit 1
+fi
+run_gui() {
+    if [ -n "$ARC" ]; then
+        timeout 25 "$ARC" "$@"
+    else
+        timeout 25 "$@"
+    fi
+}
+
+# Preflight tool checks before spawning X server or running tests
+for tool in pdftotext pdftoppm python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "ERROR: required test dependency missing from PATH: $tool" >&2
+        exit 1
+    fi
+done
+if ! python3 -c "from PIL import Image" >/dev/null 2>&1; then
+    echo "ERROR: required Python dependency missing: Pillow (PIL.Image)" >&2
+    exit 1
+fi
+
 FIXTURE="$ROOT/tests/fixtures/writer_roundtrip.html"
 TEST_ROOT="$(mktemp -d /tmp/monastery-tests-XXXXXX)"
 WORK_TMP="$TEST_ROOT/tmp"
@@ -22,6 +50,18 @@ export TMPDIR="$WORK_TMP"
 
 XSERVER_PID=""
 SELF_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)"
+
+cleanup_stale_tmp() {
+    local d
+    for d in /tmp/appimage_extracted_*; do
+        [ -d "$d" ] || continue
+        [ -O "$d" ] || continue
+        if ! pgrep -f "$d" >/dev/null 2>&1; then
+            rm -rf "$d" 2>/dev/null || true
+        fi
+    done
+    rm -rf /tmp/monastery_bench_* 2>/dev/null || true
+}
 
 cleanup() {
     local rc=$?
@@ -39,6 +79,7 @@ cleanup() {
     fi
     chmod -R u+w "$TEST_ROOT" 2>/dev/null || true
     rm -rf "$TEST_ROOT" 2>/dev/null || true
+    cleanup_stale_tmp
     exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP
@@ -259,7 +300,7 @@ echo "=== [4/6] Autosave restore (--restore-yes & --restore-no) ==="
 DOCS_A="$TEST_ROOT/docs_yes"
 mkdir -p "$DOCS_A"
 echo "<p>Recovered untitled manuscript draft from autosave.</p>" > "$DOCS_A/Monastery_AutoSave.html"
-MONASTERY_DOCS_DIR="$DOCS_A" timeout 25 "$ARC" "$BIN" --listen --restore-yes "$FIXTURE" > "$TEST_ROOT/restore_yes.log" 2>&1
+MONASTERY_DOCS_DIR="$DOCS_A" run_gui "$BIN" --listen --restore-yes "$FIXTURE" > "$TEST_ROOT/restore_yes.log" 2>&1
 grep -q '^recovery: restored$' "$TEST_ROOT/restore_yes.log"
 grep -q '^health: ok$' "$TEST_ROOT/restore_yes.log"
 echo "ok: --restore-yes restored untitled autosave"
@@ -267,7 +308,7 @@ echo "ok: --restore-yes restored untitled autosave"
 DOCS_B="$TEST_ROOT/docs_no"
 mkdir -p "$DOCS_B"
 echo "<p>Stale autosave to discard.</p>" > "$DOCS_B/Monastery_AutoSave.html"
-MONASTERY_DOCS_DIR="$DOCS_B" timeout 25 "$ARC" "$BIN" --listen --restore-no "$FIXTURE" > "$TEST_ROOT/restore_no.log" 2>&1
+MONASTERY_DOCS_DIR="$DOCS_B" run_gui "$BIN" --listen --restore-no "$FIXTURE" > "$TEST_ROOT/restore_no.log" 2>&1
 grep -q '^recovery: discarded$' "$TEST_ROOT/restore_no.log"
 grep -q "opened: $FIXTURE" "$TEST_ROOT/restore_no.log"
 grep -q '^still_running: yes$' "$TEST_ROOT/restore_no.log"
@@ -279,7 +320,7 @@ fi
 echo "ok: --restore-no discarded autosave and opened argv document"
 
 echo "=== [5/6] Live WebEngine --self-test (undo, input-event dirty, find/replace, tables, styles) ==="
-MONASTERY_DOCS_DIR="$TEST_ROOT/docs_st" timeout 25 "$ARC" "$BIN" --self-test "$FIXTURE" | tee "$TEST_ROOT/selftest.log"
+MONASTERY_DOCS_DIR="$TEST_ROOT/docs_st" run_gui "$BIN" --self-test "$FIXTURE" | tee "$TEST_ROOT/selftest.log"
 grep -q '^selftest_input_event_dirty: pass$' "$TEST_ROOT/selftest.log"
 grep -q '^selftest_input_event_qt_dirty: pass$' "$TEST_ROOT/selftest.log"
 grep -q '^health: ok$' "$TEST_ROOT/selftest.log"
@@ -290,7 +331,7 @@ fi
 
 echo "=== [6/6] Print-to-PDF check (real ink-on-white pixel verification) ==="
 PDF="$TEST_ROOT/print_test.pdf"
-MONASTERY_DOCS_DIR="$TEST_ROOT/docs_pdf" timeout 25 "$ARC" "$BIN" --listen --restore-no --print-to-file "$PDF" "$FIXTURE" > "$TEST_ROOT/pdf.log" 2>&1
+MONASTERY_DOCS_DIR="$TEST_ROOT/docs_pdf" run_gui "$BIN" --listen --restore-no --print-to-file "$PDF" "$FIXTURE" > "$TEST_ROOT/pdf.log" 2>&1
 grep -q '^health: ok$' "$TEST_ROOT/pdf.log"
 grep -q '^pdf_print: success$' "$TEST_ROOT/pdf.log"
 head -c 5 "$PDF" | grep -q '^%PDF-'
