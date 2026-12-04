@@ -16,6 +16,7 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFile>
+#include <QSaveFile>
 #include <QTextStream>
 #include <QMessageBox>
 #include <QDir>
@@ -500,7 +501,9 @@ static int scriptedRestoreChoice()
     if (env == QLatin1String("yes") || env == QLatin1String("restore"))
         return 1;
     const QStringList args = QCoreApplication::arguments();
-    if (args.contains(QStringLiteral("--restore-no")) || args.contains(QStringLiteral("--bench")))
+    if (args.contains(QStringLiteral("--restore-no"))
+        || args.contains(QStringLiteral("--bench"))
+        || args.contains(QStringLiteral("--self-test")))
         return 0;
     if (args.contains(QStringLiteral("--restore-yes")))
         return 1;
@@ -850,7 +853,8 @@ QString MonasteryFrame::getRealAppDir() {
 }
 
 void MonasteryFrame::createDocsFolder() {
-    m_docsDir = getRealAppDir() + "/Docs";
+    const QString envDocs = QString::fromLocal8Bit(qgetenv("MONASTERY_DOCS_DIR")).trimmed();
+    m_docsDir = envDocs.isEmpty() ? (getRealAppDir() + "/Docs") : envDocs;
     QDir().mkpath(m_docsDir);
 }
 
@@ -1029,14 +1033,23 @@ void MonasteryFrame::onAutoSave() {
     if (isMarkdownMode()) {
         if (!m_mdEdit || !m_mdEdit->document()->isModified())
             return;
+        const int rev = m_mdEdit->document()->revision();
+        if (rev == m_lastAutosavedMdRev)
+            return;
         const QString dest = hasNamedDocument()
             ? (QFileInfo(m_currentFilePath).absolutePath() + "/"
                + QFileInfo(m_currentFilePath).completeBaseName() + "_autosave.md")
             : (m_docsDir + "/Monastery_AutoSave.md");
-        QFile f(dest);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            f.write(m_mdEdit->toPlainText().toUtf8());
-            m_statusBar->showMessage("Auto-saved to " + dest);
+        QSaveFile f(dest);
+        f.setDirectWriteFallback(false);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
+            if (f.write(bytes) == bytes.size() && f.commit()) {
+                m_lastAutosavedMdRev = rev;
+                m_statusBar->showMessage("Auto-saved to " + dest);
+            } else {
+                f.cancelWriting();
+            }
         }
         return;
     }
@@ -1371,6 +1384,10 @@ void MonasteryFrame::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    if (m_listenQuitArmed) {
+        event->accept();
+        return;
+    }
     if (!confirmProceedIfDirty()) {
         event->ignore();
         return;
@@ -1562,9 +1579,14 @@ void MonasteryFrame::onSaveAs() {
     QString fileName = QFileDialog::getSaveFileName(this, "Save As", m_docsDir, kDocumentFilter, nullptr, QFileDialog::DontUseNativeDialog);
     if (fileName.isEmpty()) return;
     fileName = ensureDocumentSuffix(fileName);
+    const QString prevPath = m_currentFilePath;
     m_currentFilePath = fileName;
-    if (saveNow())
+    if (saveNow()) {
         updateTitleBar();
+    } else {
+        m_currentFilePath = prevPath;
+        updateTitleBar();
+    }
 }
 
 QIcon MonasteryFrame::createToolbarIcon(const QString &symbol) {
@@ -1609,7 +1631,7 @@ QString MonasteryFrame::autosaveSidecarPath() const {
 }
 
 void MonasteryFrame::updateTitleBar() {
-    const bool dirty = documentIsDirty();
+    const bool dirty = documentIsDirtyFast();
     QString title = QStringLiteral("Monastery — ") + documentDisplayName();
     if (dirty)
         title += QStringLiteral(" *");
@@ -1766,6 +1788,10 @@ void MonasteryFrame::maybeRestoreAutosave() {
     auto finishListen = [this](const QString &opened, const QString &recovery) {
         if (QCoreApplication::arguments().contains(QStringLiteral("--bench"))) {
             runBenchMode();
+            return;
+        }
+        if (QCoreApplication::arguments().contains(QStringLiteral("--self-test"))) {
+            runSelfTestMode();
             return;
         }
         if (listenModeEnabled()) {
@@ -2143,6 +2169,15 @@ void MonasteryFrame::setMarkdownMode(bool on)
     setFormatActionsEnabled(!on);
 }
 
+bool MonasteryFrame::documentIsDirtyFast() const
+{
+    if (isMarkdownMode())
+        return m_mdEdit && m_mdEdit->document()->isModified();
+    if (!m_editor)
+        return false;
+    return m_editor->isDirty();
+}
+
 bool MonasteryFrame::documentIsDirty() const
 {
     if (isMarkdownMode())
@@ -2224,19 +2259,22 @@ bool MonasteryFrame::saveMarkdownNow()
         m_statusBar->showMessage("No markdown buffer to save");
         return false;
     }
-    QFile file(m_currentFilePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    QSaveFile file(m_currentFilePath);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         QMessageBox::warning(this, "Save Failed",
-                             "Could not write:\n" + m_currentFilePath);
+                             "Could not write:\n" + m_currentFilePath + "\n" + file.errorString());
         return false;
     }
     const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
-    if (file.write(bytes) != bytes.size()) {
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        file.cancelWriting();
         QMessageBox::warning(this, "Save Failed",
-                             "Short write:\n" + m_currentFilePath);
+                             "Could not commit atomic save:\n" + m_currentFilePath + "\n" + file.errorString());
         return false;
     }
     m_mdEdit->document()->setModified(false);
+    m_lastAutosavedMdRev = -1;
     updateTitleBar();
     m_statusBar->showMessage("Saved to " + m_currentFilePath);
     return true;
@@ -2417,8 +2455,128 @@ void MonasteryFrame::runBenchMode()
                 listenLog("bench_html_pull_ms", QString::number(m.value(QStringLiteral("htmlPullMs")).toDouble(), 'f', 2));
                 listenLog("bench_html_bytes", QString::number(m.value(QStringLiteral("htmlLen")).toInt()));
                 guard->m_editor->markClean();
+                guard->m_listenQuitArmed = true;
                 listenLog("health", QStringLiteral("ok"));
                 QCoreApplication::quit();
+            });
+    });
+}
+
+void MonasteryFrame::runSelfTestMode()
+{
+    if (!m_editor || !m_editor->webView() || !m_editor->webView()->page()) {
+        listenLog("health", QStringLiteral("fail"));
+        QCoreApplication::quit();
+        return;
+    }
+    QTimer::singleShot(120, this, [this, guard = QPointer<MonasteryFrame>(this)]() {
+        if (!guard)
+            return;
+        bool allOk = true;
+        auto check = [&](const char *name, bool cond) {
+            listenLog(name, cond ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+            if (!cond)
+                allOk = false;
+        };
+
+        // 1. Clean initial state & no dirty asterisk
+        check("selftest_clean_initial", !documentIsDirtyFast() && !windowTitle().endsWith(QLatin1String(" *")));
+
+        // 2. Never-clobber guard on empty / whitespace / severe truncation
+        check("selftest_clobber_empty", wouldClobberManuscript(QStringLiteral("<p></p>")));
+        check("selftest_clobber_nbsp", wouldClobberManuscript(QStringLiteral("<p>&nbsp;  &#160;</p>")));
+        const QString bigDoc = QStringLiteral("<p>") + QString(400, QLatin1Char('A')) + QStringLiteral("</p>");
+        m_editor->setHtml(bigDoc);
+        m_editor->markClean();
+        check("selftest_clobber_trunc", wouldClobberManuscript(QStringLiteral("<p>tiny</p>")));
+
+        // 3. Test live editing, bold, list, checklist, dirty flag, undo, and markClean inside Chromium
+        const QString js = QStringLiteral(
+            "(function(){"
+            "  const ed = document.getElementById('editor');"
+            "  if (!ed) return { ok: false };"
+            "  setContent('<p>Alpha Beta Gamma</p>');"
+            "  const cleanAfterLoad = !window.monasteryDirty;"
+            "  ed.focus();"
+            "  const p = ed.querySelector('p');"
+            "  const r = document.createRange();"
+            "  r.selectNodeContents(p);"
+            "  const s = window.getSelection();"
+            "  s.removeAllRanges(); s.addRange(r);"
+            "  execCommand('bold');"
+            "  const dirtyAfterBold = !!window.monasteryDirty;"
+            "  const hasBold = /<(b|strong)\\b/i.test(ed.innerHTML);"
+            "  execCommand('undo');"
+            "  const undoneBold = !/<(b|strong)\\b/i.test(ed.innerHTML);"
+            "  r.selectNodeContents(ed.querySelector('p') || ed);"
+            "  r.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(r);"
+            "  execCommand('insertText', ' Delta');"
+            "  const hasDelta = ed.innerText.indexOf('Delta') >= 0;"
+            "  execCommand('undo');"
+            "  const undoneDelta = ed.innerText.indexOf('Delta') < 0;"
+            "  execCommand('insertUnorderedList');"
+            "  const hasList = !!ed.querySelector('ul');"
+            "  execCommand('undo');"
+            "  const undoneList = !ed.querySelector('ul');"
+            "  insertChecklist();"
+            "  const hasChecklist = !!ed.querySelector('ul.checklist li.task input[type=checkbox]');"
+            "  execCommand('undo');"
+            "  const undoneChecklist = !ed.querySelector('ul.checklist');"
+            "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
+            "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
+            "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist };"
+            "})()"
+        );
+        m_editor->webView()->page()->runJavaScript(
+            js,
+            [guard, allOk](const QVariant &v) {
+                if (!guard)
+                    return;
+                bool ok = allOk;
+                auto chk = [&](const char *name, bool cond) {
+                    listenLog(name, cond ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+                    if (!cond)
+                        ok = false;
+                };
+                const QVariantMap m = v.toMap();
+                chk("selftest_js_ok", m.value(QStringLiteral("ok")).toBool());
+                chk("selftest_clean_after_load", m.value(QStringLiteral("cleanAfterLoad")).toBool());
+                chk("selftest_dirty_after_bold", m.value(QStringLiteral("dirtyAfterBold")).toBool());
+                chk("selftest_bold_applied", m.value(QStringLiteral("hasBold")).toBool());
+                chk("selftest_undo_bold", m.value(QStringLiteral("undoneBold")).toBool());
+                chk("selftest_text_inserted", m.value(QStringLiteral("hasDelta")).toBool());
+                chk("selftest_undo_text", m.value(QStringLiteral("undoneDelta")).toBool());
+                chk("selftest_list_applied", m.value(QStringLiteral("hasList")).toBool());
+                chk("selftest_undo_list", m.value(QStringLiteral("undoneList")).toBool());
+                chk("selftest_checklist_applied", m.value(QStringLiteral("hasChecklist")).toBool());
+                chk("selftest_undo_checklist", m.value(QStringLiteral("undoneChecklist")).toBool());
+
+                // Verify markDirty -> title '*', then markClean -> no '*'
+                guard->m_editor->markDirty();
+                guard->updateTitleBar();
+                chk("selftest_title_dirty_star", guard->windowTitle().endsWith(QLatin1String(" *")));
+                guard->m_editor->markClean();
+                guard->updateTitleBar();
+                chk("selftest_title_clean_no_star", !guard->windowTitle().endsWith(QLatin1String(" *")));
+
+                // Verify named document persistDocument refuses clobbering truncation without overwriting existing file
+                const QString tmpNamed = QDir::tempPath() + QStringLiteral("/monastery_noclobber_test.html");
+                const QString origBody = QStringLiteral("<p>Precious manuscript paragraph that must never be clobbered.</p>");
+                QString err;
+                const bool seeded = DocumentIo::writeFromHtml(tmpNamed, origBody, &err);
+                guard->m_currentFilePath = tmpNamed;
+                const bool refusedTrunc = !guard->persistDocument(tmpNamed, QStringLiteral("<p>tiny</p>"), false);
+                QFile rf(tmpNamed);
+                QString after;
+                if (rf.open(QIODevice::ReadOnly))
+                    after = QString::fromUtf8(rf.readAll());
+                QFile::remove(tmpNamed);
+                chk("selftest_named_no_clobber", seeded && refusedTrunc && after == origBody);
+
+                guard->m_listenQuitArmed = true;
+                listenLog("health", ok ? QStringLiteral("ok") : QStringLiteral("fail"));
+                QCoreApplication::exit(ok ? 0 : 1);
             });
     });
 }

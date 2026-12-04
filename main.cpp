@@ -152,6 +152,7 @@ int main(int argc, char *argv[]) {
 
     const bool listen = args.contains(QStringLiteral("--listen"))
         || args.contains(QStringLiteral("--bench"))
+        || args.contains(QStringLiteral("--self-test"))
         || args.contains(QStringLiteral("--restore-no"))
         || args.contains(QStringLiteral("--restore-yes"))
         || args.contains(QStringLiteral("--save-as"))
