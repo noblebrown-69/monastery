@@ -1441,8 +1441,13 @@ void MonasteryFrame::onStyleChanged(int index) {
     if (isMarkdownMode() || !m_styleCombo || index < 0)
         return;
     const QString tag = m_styleCombo->itemData(index).toString();
-    if (!tag.isEmpty())
-        m_editor->applyBlockStyle(tag);
+    if (!tag.isEmpty()) {
+        m_editor->applyBlockStyle(tag, [this, guard = QPointer<MonasteryFrame>(this)](bool applied) {
+            if (!guard || applied) return;
+            onSelectionStyleChanged(QStringLiteral("p"));
+            m_statusBar->showMessage(QStringLiteral("Exit the list before applying a heading style"));
+        });
+    }
 }
 
 void MonasteryFrame::onSelectionStyleChanged(const QString &blockTag) {
@@ -2959,6 +2964,18 @@ void MonasteryFrame::runSelfTestMode()
             "  const styleH3 = !!ed.querySelector('h3') && getSelectionBlockTag() === 'h3' && getWordCount() === wcBefore;"
             "  applyBlockStyle('p');"
             "  const styleP = !!ed.querySelector('p') && getSelectionBlockTag() === 'p' && getWordCount() === wcBefore;"
+            "  setContent('<ul><li>Item one</li><li>Item two</li></ul>');"
+            "  const li1 = ed.querySelector('li');"
+            "  const lr = document.createRange(); lr.selectNodeContents(li1); lr.collapse(true);"
+            "  const ls = window.getSelection(); ls.removeAllRanges(); ls.addRange(lr);"
+            "  const liStyleRes = applyBlockStyle('h1');"
+            "  const liNoHeading = !liStyleRes && !ed.querySelector('h1') && ed.querySelectorAll('ul').length === 1 && ed.querySelectorAll('li').length === 2;"
+            "  setContent('<ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Task A</span></li></ul>');"
+            "  const tsp = ed.querySelector('li.task span');"
+            "  const cr = document.createRange(); cr.selectNodeContents(tsp); cr.collapse(true);"
+            "  ls.removeAllRanges(); ls.addRange(cr);"
+            "  const chkStyleRes = applyBlockStyle('h2');"
+            "  const chkNoHeading = !chkStyleRes && !ed.querySelector('h2') && ed.querySelectorAll('ul.checklist li.task input[type=checkbox]').length === 1;"
             "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
             "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
             "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist,"
@@ -2976,7 +2993,8 @@ void MonasteryFrame::runSelfTestMode()
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
             "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
             "           tUndoRow: tUndoRow, tUndoDelTable: tUndoDelTable, tGridColspan: tGridColspan, tGridUndo: tGridUndo,"
-            "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP };"
+            "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP,"
+            "           liNoHeading: liNoHeading, chkNoHeading: chkNoHeading };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -3048,6 +3066,8 @@ void MonasteryFrame::runSelfTestMode()
                                                && m.value(QStringLiteral("styleH2")).toBool()
                                                && m.value(QStringLiteral("styleH3")).toBool()
                                                && m.value(QStringLiteral("styleP")).toBool());
+                chk("selftest_styles_noop_in_lists", m.value(QStringLiteral("liNoHeading")).toBool()
+                                                     && m.value(QStringLiteral("chkNoHeading")).toBool());
 
                 // Verify markDirty -> title '*', then markClean -> no '*'
                 guard->m_editor->markDirty();

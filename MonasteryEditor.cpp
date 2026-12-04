@@ -503,12 +503,22 @@ void MonasteryEditor::applyFontFamily(const QString &name)
     markDirty();
 }
 
-void MonasteryEditor::applyBlockStyle(const QString &tag)
+void MonasteryEditor::applyBlockStyle(const QString &tag, const std::function<void(bool applied)> &callback)
 {
-    if (!m_isLoaded) return;
+    if (!m_isLoaded) {
+        if (callback) callback(false);
+        return;
+    }
     m_webView->page()->runJavaScript(
-        QStringLiteral("if (typeof applyBlockStyle==='function') applyBlockStyle(%1);").arg(jsStringLiteral(tag)));
-    markDirty();
+        QStringLiteral("typeof applyBlockStyle==='function'?applyBlockStyle(%1):false").arg(jsStringLiteral(tag)),
+        [this, callback, guard = QPointer<MonasteryEditor>(this)](const QVariant &v) {
+            if (!guard) return;
+            const bool applied = v.toBool();
+            if (applied)
+                markDirty();
+            if (callback)
+                callback(applied);
+        });
 }
 
 void MonasteryEditor::findText(const QString &needle, bool backward, bool matchCase,
