@@ -2867,6 +2867,20 @@ void MonasteryFrame::runSelfTestMode()
             "  execCommand('undo');"
             "  const topTagsUndo = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
             "  const undoStructOneStep = (ed.innerText === origText) && (topTagsUndo === topTagsBefore);"
+            "  setContent('<p>hello <b>world</b> again</p>');"
+            "  const crossFind = findAndSelect('hello world', false, false);"
+            "  const crossRep = replaceCurrent('hello world', 'greetings', false);"
+            "  const crossAfter = ed.innerText;"
+            "  execCommand('undo');"
+            "  const crossUndo = ed.innerText.indexOf('hello world') >= 0;"
+            "  setContent('<p>alpha</p><p>beta</p>');"
+            "  const crossParaFind = findAndSelect('alpha\\nbeta', false, false);"
+            "  setContent('<p>\\u0130foo and \\u0130FOO</p>');"
+            "  const dottedFind = findAndSelect('foo', false, false);"
+            "  const dottedRA = replaceAllText('foo', 'bar', false);"
+            "  const dottedAfter = ed.innerText.trim();"
+            "  execCommand('undo');"
+            "  const dottedUndo = ed.innerText.trim();"
             "  setContent('<p>Table test</p>');"
             "  insertTable(3, 2, true);"
             "  const tbl = ed.querySelector('table');"
@@ -2915,6 +2929,11 @@ void MonasteryFrame::runSelfTestMode()
             "           topTagsBefore: topTagsBefore, topTagsAfter: topTagsAfter,"
             "           structReplacedAll: structReplacedAll, nestedListIntact: nestedListIntact,"
             "           tableIntact: tableIntact, checklistIntact: checklistIntact, undoStructOneStep: undoStructOneStep,"
+            "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
+            "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
+            "           crossParaTotal: crossParaFind.total,"
+            "           dottedFindTotal: dottedFind.total, dottedRACount: dottedRA.replaced,"
+            "           dottedAfter: dottedAfter, dottedUndo: dottedUndo,"
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
             "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
             "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP };"
@@ -2961,6 +2980,18 @@ void MonasteryFrame::runSelfTestMode()
                     && m.value(QStringLiteral("checklistIntact")).toBool());
                 chk("selftest_replace_all_struct_undo_one",
                     m.value(QStringLiteral("undoStructOneStep")).toBool());
+                chk("selftest_find_cross_node",
+                    m.value(QStringLiteral("crossFindTotal")).toInt() == 1
+                    && m.value(QStringLiteral("crossRepCount")).toInt() == 1
+                    && m.value(QStringLiteral("crossAfterHasGreetings")).toBool()
+                    && m.value(QStringLiteral("crossUndo")).toBool());
+                chk("selftest_find_cross_para",
+                    m.value(QStringLiteral("crossParaTotal")).toInt() == 1);
+                chk("selftest_find_unicode_dotted_i",
+                    m.value(QStringLiteral("dottedFindTotal")).toInt() == 2
+                    && m.value(QStringLiteral("dottedRACount")).toInt() == 2
+                    && m.value(QStringLiteral("dottedAfter")).toString() == QString::fromUtf8("\xC4\xB0" "bar and " "\xC4\xB0" "bar")
+                    && m.value(QStringLiteral("dottedUndo")).toString() == QString::fromUtf8("\xC4\xB0" "foo and " "\xC4\xB0" "FOO"));
                 chk("selftest_table_insert", m.value(QStringLiteral("tRows0")).toInt() == 3
                                              && m.value(QStringLiteral("tCols0")).toInt() == 2
                                              && m.value(QStringLiteral("tHasTh")).toBool());
