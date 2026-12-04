@@ -276,6 +276,33 @@ void MonasteryEditor::insertChecklist()
     markDirty();
 }
 
+void MonasteryEditor::insertTable(int rows, int cols, bool withHeader)
+{
+    if (!m_isLoaded) return;
+    m_webView->page()->runJavaScript(
+        QStringLiteral("if (typeof insertTable==='function') insertTable(%1,%2,%3);")
+            .arg(rows).arg(cols).arg(withHeader ? QStringLiteral("true") : QStringLiteral("false")));
+    markDirty();
+}
+
+void MonasteryEditor::tableOperation(const QString &op, const std::function<void(bool ok)> &callback)
+{
+    if (!m_isLoaded) {
+        if (callback) callback(false);
+        return;
+    }
+    m_webView->page()->runJavaScript(
+        QStringLiteral("typeof tableOp==='function'?tableOp(%1):false").arg(jsStringLiteral(op)),
+        [this, callback, guard = QPointer<MonasteryEditor>(this)](const QVariant &v) {
+            if (!guard) return;
+            const bool ok = v.toBool();
+            if (ok)
+                markDirty();
+            if (callback)
+                callback(ok);
+        });
+}
+
 void MonasteryEditor::execCommand(const QString &cmd, const QString &value)
 {
     if (!m_isLoaded) return;

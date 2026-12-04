@@ -14,6 +14,8 @@ public:
     explicit MonasteryEditor(QWidget *parent = nullptr);
     void execCommand(const QString &cmd, const QString &value = QString());
     void insertChecklist();
+    void insertTable(int rows, int cols, bool withHeader);
+    void tableOperation(const QString &op, const std::function<void(bool ok)> &callback = nullptr);
     QString getHtml();
     void setHtml(const QString &html);
     int getWordCount();

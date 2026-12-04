@@ -64,6 +64,8 @@ private slots:
     void onSelectionFontChanged(const QString &family, int pt);
     void onPrint();
     void onInsertPageBreak();
+    void onInsertTable();
+    void onTableOp(const QString &op);
     void updateWordCount();
     void onToggleNarrowMargins();
     void onFind();
@@ -197,6 +199,14 @@ private:
     QAction *m_numberAction;
     QAction *m_checklistAction;
     QAction *m_pageBreakAction;
+    QAction *m_insertTableAction;
+    QAction *m_tableAddRowAboveAction;
+    QAction *m_tableAddRowBelowAction;
+    QAction *m_tableAddColLeftAction;
+    QAction *m_tableAddColRightAction;
+    QAction *m_tableDelRowAction;
+    QAction *m_tableDelColAction;
+    QAction *m_tableDelTableAction;
     QAction *m_undoAction;
     QAction *m_redoAction;
     QAction *m_cutAction;

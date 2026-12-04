@@ -45,6 +45,7 @@
 #include <QDialog>
 #include <QLineEdit>
 #include <QCheckBox>
+#include <QSpinBox>
 #include <QDialogButtonBox>
 #include <QStringConverter>
 #include <QSettings>
@@ -621,6 +622,18 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     editMenu->addAction(m_checklistAction);
     editMenu->addSeparator();
     editMenu->addAction(m_narrowMarginsAction);
+    QMenu *tableMenu = m_menuBar->addMenu("&Table");
+    tableMenu->addAction(m_insertTableAction);
+    tableMenu->addSeparator();
+    tableMenu->addAction(m_tableAddRowAboveAction);
+    tableMenu->addAction(m_tableAddRowBelowAction);
+    tableMenu->addAction(m_tableAddColLeftAction);
+    tableMenu->addAction(m_tableAddColRightAction);
+    tableMenu->addSeparator();
+    tableMenu->addAction(m_tableDelRowAction);
+    tableMenu->addAction(m_tableDelColAction);
+    tableMenu->addAction(m_tableDelTableAction);
+
     QMenu *viewMenu = m_menuBar->addMenu("&View");
     viewMenu->addAction(m_focusModeAction);
 
@@ -963,6 +976,30 @@ void MonasteryFrame::createActions() {
     m_pageBreakAction = new QAction("Insert Page &Break", this);
     connect(m_pageBreakAction, &QAction::triggered, this, &MonasteryFrame::onInsertPageBreak);
 
+    m_insertTableAction = new QAction("&Insert Table...", this);
+    connect(m_insertTableAction, &QAction::triggered, this, &MonasteryFrame::onInsertTable);
+
+    m_tableAddRowAboveAction = new QAction("Add Row &Above", this);
+    connect(m_tableAddRowAboveAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addRowAbove")); });
+
+    m_tableAddRowBelowAction = new QAction("Add Row &Below", this);
+    connect(m_tableAddRowBelowAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addRowBelow")); });
+
+    m_tableAddColLeftAction = new QAction("Add Column &Left", this);
+    connect(m_tableAddColLeftAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addColLeft")); });
+
+    m_tableAddColRightAction = new QAction("Add Column &Right", this);
+    connect(m_tableAddColRightAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addColRight")); });
+
+    m_tableDelRowAction = new QAction("Delete &Row", this);
+    connect(m_tableDelRowAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteRow")); });
+
+    m_tableDelColAction = new QAction("Delete &Column", this);
+    connect(m_tableDelColAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteCol")); });
+
+    m_tableDelTableAction = new QAction("Delete &Table", this);
+    connect(m_tableDelTableAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteTable")); });
+
     m_narrowMarginsAction = new QAction("Narrow Margins", this);
     m_narrowMarginsAction->setCheckable(true);
     m_narrowMarginsAction->setChecked(false);
@@ -1270,6 +1307,54 @@ void MonasteryFrame::onInsertPageBreak() {
         return;
     m_editor->execCommand("insertHTML",
         "<div class=\"page-break\" style=\"page-break-after: always; border: none; border-top: 1px dashed #8B7355; margin: 30px 0;\"></div>");
+}
+
+void MonasteryFrame::onInsertTable() {
+    if (isMarkdownMode())
+        return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Insert Table"));
+    QVBoxLayout *lay = new QVBoxLayout(&dlg);
+
+    QHBoxLayout *rowRow = new QHBoxLayout;
+    rowRow->addWidget(new QLabel(QStringLiteral("Rows:")));
+    QSpinBox *rowsSpin = new QSpinBox(&dlg);
+    rowsSpin->setRange(1, 30);
+    rowsSpin->setValue(3);
+    rowRow->addWidget(rowsSpin);
+    lay->addLayout(rowRow);
+
+    QHBoxLayout *colRow = new QHBoxLayout;
+    colRow->addWidget(new QLabel(QStringLiteral("Columns:")));
+    QSpinBox *colsSpin = new QSpinBox(&dlg);
+    colsSpin->setRange(1, 12);
+    colsSpin->setValue(3);
+    colRow->addWidget(colsSpin);
+    lay->addLayout(colRow);
+
+    QCheckBox *headerCheck = new QCheckBox(QStringLiteral("Include header row"), &dlg);
+    headerCheck->setChecked(true);
+    lay->addWidget(headerCheck);
+
+    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(box);
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    m_editor->insertTable(rowsSpin->value(), colsSpin->value(), headerCheck->isChecked());
+    m_statusBar->showMessage(QStringLiteral("Inserted %1x%2 table").arg(rowsSpin->value()).arg(colsSpin->value()));
+}
+
+void MonasteryFrame::onTableOp(const QString &op) {
+    if (isMarkdownMode())
+        return;
+    m_editor->tableOperation(op, [this, guard = QPointer<MonasteryFrame>(this)](bool ok) {
+        if (!guard) return;
+        if (!ok)
+            m_statusBar->showMessage(QStringLiteral("Place the cursor inside a table first"));
+    });
 }
 
 void MonasteryFrame::onBold() { if (!isMarkdownMode()) m_editor->execCommand("bold"); }
@@ -2301,7 +2386,10 @@ void MonasteryFrame::setFormatActionsEnabled(bool on)
     const QList<QAction *> acts = {
         m_boldAction, m_italicAction, m_underlineAction,
         m_alignLeftAction, m_alignCenterAction, m_alignRightAction, m_justifyAction,
-        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction
+        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction,
+        m_insertTableAction, m_tableAddRowAboveAction, m_tableAddRowBelowAction,
+        m_tableAddColLeftAction, m_tableAddColRightAction,
+        m_tableDelRowAction, m_tableDelColAction, m_tableDelTableAction
     };
     for (QAction *a : acts) {
         if (a)
@@ -2692,12 +2780,40 @@ void MonasteryFrame::runSelfTestMode()
             "  const keepStrong = !!ed.querySelector('strong');"
             "  execCommand('undo');"
             "  const undoRA = ed.innerText.indexOf('qux') < 0 && ed.innerText.indexOf('Foo') >= 0;"
+            "  setContent('<p>Table test</p>');"
+            "  insertTable(3, 2, true);"
+            "  const tbl = ed.querySelector('table');"
+            "  const tRows0 = tbl ? tbl.rows.length : 0;"
+            "  const tCols0 = (tbl && tbl.rows[0]) ? tbl.rows[0].cells.length : 0;"
+            "  const tHasTh = !!(tbl && tbl.querySelector('th'));"
+            "  let tRows1 = 0, tCols1 = 0, tRows2 = 0, tCols2 = 0, tDeleted = false;"
+            "  if (tbl && tbl.rows[1] && tbl.rows[1].cells[0]) {"
+            "    const tr = document.createRange();"
+            "    tr.selectNodeContents(tbl.rows[1].cells[0]);"
+            "    tr.collapse(true);"
+            "    const ts = window.getSelection();"
+            "    ts.removeAllRanges(); ts.addRange(tr);"
+            "    tableOp('addRowBelow');"
+            "    tRows1 = tbl.rows.length;"
+            "    tableOp('addColRight');"
+            "    tCols1 = tbl.rows[1].cells.length;"
+            "    tableOp('deleteRow');"
+            "    tRows2 = tbl.rows.length;"
+            "    tr.selectNodeContents(tbl.rows[1].cells[0]); tr.collapse(true);"
+            "    ts.removeAllRanges(); ts.addRange(tr);"
+            "    tableOp('deleteCol');"
+            "    tCols2 = tbl.rows[1].cells.length;"
+            "    tableOp('deleteTable');"
+            "    tDeleted = !ed.querySelector('table');"
+            "  }"
             "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
             "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
             "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist,"
             "           findCount: f1.total, r1Replaced: r1.replaced, afterR1HasBaz: afterR1.indexOf('baz') >= 0,"
             "           undoR1: undoR1, raCount: ra.replaced, afterRAHasQux: afterRA.indexOf('qux') >= 0,"
-            "           keepStrong: keepStrong, undoRA: undoRA };"
+            "           keepStrong: keepStrong, undoRA: undoRA,"
+            "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
+            "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -2731,6 +2847,14 @@ void MonasteryFrame::runSelfTestMode()
                                             && m.value(QStringLiteral("afterRAHasQux")).toBool()
                                             && m.value(QStringLiteral("keepStrong")).toBool());
                 chk("selftest_undo_replace_all", m.value(QStringLiteral("undoRA")).toBool());
+                chk("selftest_table_insert", m.value(QStringLiteral("tRows0")).toInt() == 3
+                                             && m.value(QStringLiteral("tCols0")).toInt() == 2
+                                             && m.value(QStringLiteral("tHasTh")).toBool());
+                chk("selftest_table_add_ops", m.value(QStringLiteral("tRows1")).toInt() == 4
+                                              && m.value(QStringLiteral("tCols1")).toInt() == 3);
+                chk("selftest_table_del_ops", m.value(QStringLiteral("tRows2")).toInt() == 3
+                                              && m.value(QStringLiteral("tCols2")).toInt() == 2
+                                              && m.value(QStringLiteral("tDeleted")).toBool());
 
                 // Verify markDirty -> title '*', then markClean -> no '*'
                 guard->m_editor->markDirty();
