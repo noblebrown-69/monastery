@@ -35,7 +35,7 @@ public:
     static bool htmlIsEmpty(const QString &html);
     void applyFontSize(int pointSize);
     void applyFontFamily(const QString &name);
-    void applyBlockStyle(const QString &tag);
+    void applyBlockStyle(const QString &tag, const std::function<void(bool applied)> &callback = nullptr);
     void applyTheme(const Theme &theme);
     void findText(const QString &needle, bool backward, bool matchCase,
                   const std::function<void(bool found, int index, int total)> &callback);

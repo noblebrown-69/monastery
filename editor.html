@@ -879,11 +879,30 @@ function applyFontFamily(name) {
   window._selRev++;
 }
 
+function _nodeInList(node, editor) {
+  let n = node;
+  if (n && n.nodeType === Node.TEXT_NODE)
+    n = n.parentElement;
+  while (n && n !== editor) {
+    const tag = n.tagName;
+    if (tag === 'LI' || tag === 'UL' || tag === 'OL')
+      return true;
+    n = n.parentElement;
+  }
+  return false;
+}
+
 function applyBlockStyle(tag) {
   const t = String(tag || 'p').toLowerCase();
   if (t !== 'p' && t !== 'h1' && t !== 'h2' && t !== 'h3') return false;
   const ed = document.getElementById('editor');
   if (!ed) return false;
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount > 0) {
+    const r = sel.getRangeAt(0);
+    if (_nodeInList(r.startContainer, ed) || _nodeInList(r.endContainer, ed))
+      return false;
+  }
   ed.focus();
   document.execCommand('formatBlock', false, '<' + t + '>');
   bumpRevision(true);
