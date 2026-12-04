@@ -1,15 +1,22 @@
 #include "DocumentIo.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
+#include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <minizip/unzip.h>
 #include <minizip/zip.h>
@@ -1102,21 +1109,23 @@ QByteArray readUtf8File(const QString &path, QString *error)
 
 bool writeUtf8File(const QString &path, const QByteArray &data, QString *error)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile f(path);
+    f.setDirectWriteFallback(false);
+    if (!f.open(QIODevice::WriteOnly)) {
         if (error)
-            *error = QStringLiteral("Could not write ") + path + QStringLiteral(": ") + f.errorString();
+            *error = QStringLiteral("Could not open temp file for ") + path + QStringLiteral(": ") + f.errorString();
         return false;
     }
     if (f.write(data) != data.size()) {
+        const QString errStr = f.errorString();
+        f.cancelWriting();
         if (error)
-            *error = QStringLiteral("Could not finish writing ") + path + QStringLiteral(": ") + f.errorString();
+            *error = QStringLiteral("Could not finish writing ") + path + QStringLiteral(": ") + errStr;
         return false;
     }
-    f.close();
-    if (f.error() != QFile::NoError) {
+    if (!f.commit()) {
         if (error)
-            *error = QStringLiteral("Could not finish writing ") + path + QStringLiteral(": ") + f.errorString();
+            *error = QStringLiteral("Could not commit atomic save for ") + path + QStringLiteral(": ") + f.errorString();
         return false;
     }
     return true;
@@ -1781,11 +1790,22 @@ bool DocumentIo::htmlToDocx(const QString &path, const QString &html, QString *e
 {
     const QVector<Block> blocks = parseHtmlBlocks(html);
     const QByteArray documentXml = blocksToDocumentXml(blocks).toUtf8();
-    QFile::remove(path);
-    zipFile zf = zipOpen(path.toLocal8Bit().constData(), APPEND_STATUS_CREATE);
+
+    // Never delete the destination before the new DOCX is fully written and validated.
+    // Write to a sibling temp file in the same directory, verify health, fsync, then atomically rename.
+    const QFileInfo fi(path);
+    const QString dirPath = fi.absolutePath();
+    const QString tmpPath = dirPath + QStringLiteral("/.") + fi.fileName()
+        + QStringLiteral(".monastery-%1-%2.tmp")
+              .arg(QCoreApplication::applicationPid())
+              .arg(QRandomGenerator::global()->generate());
+    const QByteArray tmpLocal = QFile::encodeName(tmpPath);
+    const QByteArray dstLocal = QFile::encodeName(fi.absoluteFilePath());
+
+    zipFile zf = zipOpen(tmpLocal.constData(), APPEND_STATUS_CREATE);
     if (!zf) {
         if (error)
-            *error = QStringLiteral("Could not create docx: ") + path;
+            *error = QStringLiteral("Could not create temporary docx: ") + tmpPath;
         return false;
     }
     bool ok = addZipEntry(zf, "[Content_Types].xml", QByteArray(kContentTypes))
@@ -1796,14 +1816,31 @@ bool DocumentIo::htmlToDocx(const QString &path, const QString &html, QString *e
     if (zipClose(zf, nullptr) != ZIP_OK)
         ok = false;
     if (!ok) {
+        QFile::remove(tmpPath);
         if (error)
             *error = QStringLiteral("Could not write docx parts: ") + path;
         return false;
     }
+
+    // Flush temp file to disk before atomic replace
+    const int fd = ::open(tmpLocal.constData(), O_RDONLY);
+    if (fd >= 0) {
+        ::fsync(fd);
+        ::close(fd);
+    }
+
     QString health;
-    if (!DocumentIo::docxLooksHealthy(path, &health)) {
+    if (!DocumentIo::docxLooksHealthy(tmpPath, &health)) {
+        QFile::remove(tmpPath);
         if (error)
             *error = health;
+        return false;
+    }
+
+    if (::rename(tmpLocal.constData(), dstLocal.constData()) != 0) {
+        QFile::remove(tmpPath);
+        if (error)
+            *error = QStringLiteral("Could not atomically replace docx: ") + path;
         return false;
     }
     return true;
