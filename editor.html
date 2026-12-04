@@ -134,8 +134,11 @@ window._wordCountRev = -1;
 window._cachedWordCount = 0;
 window._selRev = 1;
 window._lastPolledSelRev = 0;
-window._undoGroups = [];
-window._redoGroups = [];
+window._undoStates = [];
+window._undoIdx = -1;
+window._undoBytes = 0;
+const _UNDO_MAX_STATES = 50;
+const _UNDO_MAX_BYTES = 16 * 1024 * 1024;
 window._inUndoRedo = false;
 window._inBatchEdit = false;
 window._inExecCmd = false;
@@ -148,12 +151,61 @@ const _BLOCK_TAGS = {
   BLOCKQUOTE:1, PRE:1, HR:1, BR:1, SECTION:1, ARTICLE:1
 };
 
+function _truncateRedoStates() {
+  if (window._undoIdx < 0) return;
+  while (window._undoStates.length - 1 > window._undoIdx) {
+    const dropped = window._undoStates.pop();
+    window._undoBytes -= dropped.bytes;
+  }
+  if (window._undoBytes < 0) window._undoBytes = 0;
+}
+
+function _trimUndoTimeline() {
+  while ((window._undoStates.length > _UNDO_MAX_STATES || window._undoBytes > _UNDO_MAX_BYTES)
+         && window._undoStates.length > 2 && window._undoIdx > 0) {
+    const dropped = window._undoStates.shift();
+    window._undoBytes -= dropped.bytes;
+    window._undoIdx--;
+  }
+  if (window._undoBytes < 0) window._undoBytes = 0;
+}
+
+function _resetUndoTimeline(html) {
+  const h = String(html || '');
+  const b = h.length * 2;
+  window._undoStates = [{
+    html: h,
+    sel: null,
+    bytes: b,
+    typing: false,
+    inputType: '',
+    ts: 0
+  }];
+  window._undoIdx = 0;
+  window._undoBytes = b;
+  window._lastSnapHtml = h;
+  window._lastSnapSel = null;
+}
+
+function getUndoHistoryStats() {
+  const n = window._undoStates.length;
+  const idx = window._undoIdx;
+  return {
+    stateCount: n,
+    undoDepth: idx > 0 ? idx : 0,
+    redoDepth: (idx >= 0 && n > idx + 1) ? (n - 1 - idx) : 0,
+    totalBytes: window._undoBytes,
+    maxBytes: _UNDO_MAX_BYTES,
+    deduplicated: true
+  };
+}
+
 function bumpRevision(setDirty) {
   window._monasteryRev++;
   if (setDirty && !window._loading) {
     window.monasteryDirty = true;
     if (!window._inUndoRedo && !window._inBatchEdit) {
-      window._redoGroups.length = 0;
+      _truncateRedoStates();
     }
   }
 }
@@ -247,20 +299,32 @@ function _restoreSnapshotHtml(html, savedSel) {
 
 function _pushSnapshotUndo(beforeHtml, afterHtml, beforeSel, afterSel, meta) {
   if (beforeHtml === afterHtml) return;
-  window._redoGroups.length = 0;
-  window._undoGroups.push({
-    kind: 'snapshot',
-    beforeHtml: beforeHtml,
-    afterHtml: afterHtml,
-    beforeSel: beforeSel || null,
-    afterSel: afterSel || null,
+  if (window._undoStates.length === 0 || window._undoIdx < 0) {
+    _resetUndoTimeline(beforeHtml);
+  }
+  _truncateRedoStates();
+  const cur = window._undoStates[window._undoIdx];
+  if (cur) {
+    if (beforeSel) cur.sel = beforeSel;
+    if (cur.html !== beforeHtml) {
+      const nb = beforeHtml.length * 2;
+      window._undoBytes += (nb - cur.bytes);
+      cur.html = beforeHtml;
+      cur.bytes = nb;
+    }
+  }
+  const afterBytes = afterHtml.length * 2;
+  window._undoStates.push({
+    html: afterHtml,
+    sel: afterSel || null,
+    bytes: afterBytes,
     typing: !!(meta && meta.typing),
     inputType: (meta && meta.inputType) ? meta.inputType : '',
-    ts: (meta && meta.ts) ? meta.ts : 0,
-    nativeAfter: 0
+    ts: (meta && meta.ts) ? meta.ts : 0
   });
-  if (window._undoGroups.length > 50)
-    window._undoGroups.shift();
+  window._undoIdx = window._undoStates.length - 1;
+  window._undoBytes += afterBytes;
+  _trimUndoTimeline();
 }
 
 function _syncPendingTypingSnapshot() {
@@ -338,10 +402,7 @@ function setContent(html) {
   });
   window.monasteryDirty = false;
   window._loading = false;
-  window._undoGroups.length = 0;
-  window._redoGroups.length = 0;
-  window._lastSnapHtml = ed.innerHTML;
-  window._lastSnapSel = null;
+  _resetUndoTimeline(ed.innerHTML);
   bumpRevision(false);
   window._selRev++;
 }
@@ -660,20 +721,13 @@ function execCommand(cmd, val) {
   if (cmd === 'undo') {
     if (ed && ed.innerHTML !== window._lastSnapHtml)
       _syncPendingTypingSnapshot();
-    if (window._undoGroups.length > 0) {
-      const top = window._undoGroups.pop();
+    if (window._undoIdx > 0) {
+      window._undoIdx--;
+      const target = window._undoStates[window._undoIdx];
       window._inUndoRedo = true;
-      _restoreSnapshotHtml(top.beforeHtml, top.beforeSel);
-      window._lastSnapHtml = ed ? ed.innerHTML : top.beforeHtml;
-      window._lastSnapSel = top.beforeSel || null;
-      window._redoGroups.push({
-        kind: 'snapshot',
-        beforeHtml: top.beforeHtml,
-        afterHtml: top.afterHtml,
-        beforeSel: top.beforeSel,
-        afterSel: top.afterSel,
-        nativeBefore: 0
-      });
+      _restoreSnapshotHtml(target.html, target.sel);
+      window._lastSnapHtml = ed ? ed.innerHTML : target.html;
+      window._lastSnapSel = target.sel || null;
       bumpRevision(true);
       window._inUndoRedo = false;
       window._selRev++;
@@ -691,20 +745,13 @@ function execCommand(cmd, val) {
     return;
   }
   if (cmd === 'redo') {
-    if (window._redoGroups.length > 0) {
-      const rtop = window._redoGroups.pop();
+    if (window._undoIdx >= 0 && window._undoIdx + 1 < window._undoStates.length) {
+      window._undoIdx++;
+      const target = window._undoStates[window._undoIdx];
       window._inUndoRedo = true;
-      _restoreSnapshotHtml(rtop.afterHtml, rtop.afterSel);
-      window._lastSnapHtml = ed ? ed.innerHTML : rtop.afterHtml;
-      window._lastSnapSel = rtop.afterSel || null;
-      window._undoGroups.push({
-        kind: 'snapshot',
-        beforeHtml: rtop.beforeHtml,
-        afterHtml: rtop.afterHtml,
-        beforeSel: rtop.beforeSel,
-        afterSel: rtop.afterSel,
-        nativeAfter: 0
-      });
+      _restoreSnapshotHtml(target.html, target.sel);
+      window._lastSnapHtml = ed ? ed.innerHTML : target.html;
+      window._lastSnapSel = target.sel || null;
       bumpRevision(true);
       window._inUndoRedo = false;
       window._selRev++;
@@ -1500,8 +1547,7 @@ function sanitizePasted(root) {
 
 (function setupEditor() {
   const ed = document.getElementById('editor');
-  window._lastSnapHtml = ed.innerHTML;
-  window._lastSnapSel = null;
+  _resetUndoTimeline(ed.innerHTML);
   ed.addEventListener('beforeinput', function() {
     if (window._inUndoRedo || window._inBatchEdit || window._inExecCmd)
       return;
@@ -1518,12 +1564,17 @@ function sanitizePasted(root) {
       const now = Date.now();
       const itype = (e && e.inputType) ? e.inputType : 'insertText';
       const curSel = _captureSelectionPath(ed);
-      const top = window._undoGroups.length ? window._undoGroups[window._undoGroups.length - 1] : null;
-      if (top && top.typing && top.inputType === itype && (now - top.ts) < 750) {
-        top.afterHtml = curHtml;
-        top.afterSel = curSel;
-        top.ts = now;
-        window._redoGroups.length = 0;
+      const cur = (window._undoIdx > 0 && window._undoIdx < window._undoStates.length)
+        ? window._undoStates[window._undoIdx] : null;
+      if (cur && cur.typing && cur.inputType === itype && (now - cur.ts) < 750) {
+        _truncateRedoStates();
+        const nb = curHtml.length * 2;
+        window._undoBytes += (nb - cur.bytes);
+        cur.html = curHtml;
+        cur.bytes = nb;
+        cur.sel = curSel;
+        cur.ts = now;
+        _trimUndoTimeline();
       } else {
         _pushSnapshotUndo(window._lastSnapHtml, curHtml, window._lastSnapSel, curSel, {
           typing: true,
@@ -1541,12 +1592,12 @@ function sanitizePasted(root) {
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = (e.key || '').toLowerCase();
       if (k === 'z' && !e.shiftKey) {
-        if (window._undoGroups.length > 0 || ed.innerHTML !== window._lastSnapHtml) {
+        if (window._undoIdx > 0 || ed.innerHTML !== window._lastSnapHtml) {
           e.preventDefault();
           execCommand('undo');
         }
       } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
-        if (window._redoGroups.length > 0) {
+        if (window._undoIdx >= 0 && window._undoIdx + 1 < window._undoStates.length) {
           e.preventDefault();
           execCommand('redo');
         }
