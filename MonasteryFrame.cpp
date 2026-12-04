@@ -2914,7 +2914,10 @@ void MonasteryFrame::runSelfTestMode()
             "  execCommand('undo');"
             "  const crossUndo = ed.innerText.indexOf('hello world') >= 0;"
             "  setContent('<p>alpha</p><p>beta</p>');"
-            "  const crossParaFind = findAndSelect('alpha\\nbeta', false, false);"
+            "  const crossParaFind = findAndSelect('alpha beta', false, false);"
+            "  setContent('<p>foo\\u00a0bar and foo\\u00a0 bar</p>');"
+            "  const nbspSingleFind = findAndSelect('foo bar', false, false);"
+            "  const nbspDoubleFind = findAndSelect('foo  bar', false, false);"
             "  setContent('<p>\\u0130foo and \\u0130FOO</p>');"
             "  const dottedFind = findAndSelect('foo', false, false);"
             "  const dottedRA = replaceAllText('foo', 'bar', false);"
@@ -3040,6 +3043,7 @@ void MonasteryFrame::runSelfTestMode()
             "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
             "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
             "           crossParaTotal: crossParaFind.total,"
+            "           nbspSingleTotal: nbspSingleFind.total, nbspDoubleTotal: nbspDoubleFind.total,"
             "           dottedFindTotal: dottedFind.total, dottedRACount: dottedRA.replaced,"
             "           dottedAfter: dottedAfter, dottedUndo: dottedUndo,"
             "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
@@ -3109,6 +3113,9 @@ void MonasteryFrame::runSelfTestMode()
                     && m.value(QStringLiteral("crossUndo")).toBool());
                 chk("selftest_find_cross_para",
                     m.value(QStringLiteral("crossParaTotal")).toInt() == 1);
+                chk("selftest_find_nbsp",
+                    m.value(QStringLiteral("nbspSingleTotal")).toInt() == 2
+                    && m.value(QStringLiteral("nbspDoubleTotal")).toInt() == 1);
                 chk("selftest_find_unicode_dotted_i",
                     m.value(QStringLiteral("dottedFindTotal")).toInt() == 2
                     && m.value(QStringLiteral("dottedRACount")).toInt() == 2

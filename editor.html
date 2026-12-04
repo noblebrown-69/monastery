@@ -634,6 +634,13 @@ function _escapeRegex(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function _needleToPattern(needle) {
+  const norm = String(needle).replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+  return _escapeRegex(norm).replace(/ +/g, function(spaces) {
+    return spaces.length === 1 ? '[ \\n]+' : '[ \\n]{' + spaces.length + ',}';
+  });
+}
+
 function _buildTextMap(root) {
   const segments = [];
   let text = '';
@@ -642,8 +649,9 @@ function _buildTextMap(root) {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       const nt = child.nodeType;
       if (nt === 3) {
-        const val = child.nodeValue;
-        if (!val) continue;
+        const raw = child.nodeValue;
+        if (!raw) continue;
+        const val = raw.replace(/\u00a0/g, ' ');
         if (needBlockSep && text.length > 0 && text.charCodeAt(text.length - 1) !== 10) {
           segments.push({ node: null, start: text.length, end: text.length + 1 });
           text += '\n';
@@ -701,7 +709,7 @@ function _collectMatches(root, needle, matchCase) {
   if (!root || !needle) return matches;
   const map = _buildTextMap(root);
   if (!map.text) return matches;
-  const re = new RegExp(_escapeRegex(needle), matchCase ? 'g' : 'gi');
+  const re = new RegExp(_needleToPattern(needle), matchCase ? 'g' : 'gi');
   let m;
   while ((m = re.exec(map.text)) !== null) {
     if (m[0].length === 0) {
@@ -784,8 +792,8 @@ function replaceCurrent(needle, replacement, matchCase) {
   if (!ed || !needle) return { replaced: 0, remaining: 0 };
   const sel = window.getSelection();
   let curText = (sel && sel.rangeCount > 0 && ed.contains(sel.getRangeAt(0).startContainer))
-    ? sel.toString() : '';
-  const eq = new RegExp('^' + _escapeRegex(needle) + '$', matchCase ? '' : 'i').test(curText);
+    ? sel.toString().replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n') : '';
+  const eq = new RegExp('^' + _needleToPattern(needle) + '$', matchCase ? '' : 'i').test(curText);
   if (!eq) {
     const hit = findAndSelect(needle, false, matchCase);
     if (!hit.found) return { replaced: 0, remaining: 0 };
