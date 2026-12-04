@@ -7,6 +7,7 @@ class DocumentIo {
 public:
     static QString htmlFromFile(const QString &path, QString *error);
     static bool writeFromHtml(const QString &path, const QString &html, QString *error);
+    static bool writeTextAtomic(const QString &path, const QByteArray &data, QString *error);
 
     static QString markdownToHtml(const QString &markdown);
     static QString htmlToMarkdown(const QString &html);

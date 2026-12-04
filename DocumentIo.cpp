@@ -13,9 +13,11 @@
 #include <QStringList>
 #include <QVector>
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <minizip/unzip.h>
@@ -1107,27 +1109,70 @@ QByteArray readUtf8File(const QString &path, QString *error)
     return f.readAll();
 }
 
+QString resolveSaveTarget(const QString &path)
+{
+    const QFileInfo fi(path);
+    if (fi.exists()) {
+        const QString canon = fi.canonicalFilePath();
+        if (!canon.isEmpty())
+            return canon;
+    }
+    return fi.absoluteFilePath();
+}
+
+bool fsyncParentDir(const QString &filePath, QString *error)
+{
+    const QString dirPath = QFileInfo(filePath).absolutePath();
+    const QByteArray dirLocal = QFile::encodeName(dirPath);
+    const int dfd = ::open(dirLocal.constData(), O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) {
+        if (error)
+            *error = QStringLiteral("Could not open directory for fsync ") + dirPath
+                     + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(errno));
+        return false;
+    }
+    const int rc = ::fsync(dfd);
+    const int savedErr = errno;
+    ::close(dfd);
+    if (rc != 0 && savedErr != EINVAL && savedErr != EROFS) {
+        if (error)
+            *error = QStringLiteral("Directory fsync failed for ") + dirPath
+                     + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(savedErr));
+        return false;
+    }
+    return true;
+}
+
 bool writeUtf8File(const QString &path, const QByteArray &data, QString *error)
 {
-    QSaveFile f(path);
+    const QString targetPath = resolveSaveTarget(path);
+    const QByteArray dstLocal = QFile::encodeName(targetPath);
+    struct stat origStat {};
+    const bool hadOrig = (::stat(dstLocal.constData(), &origStat) == 0);
+
+    QSaveFile f(targetPath);
     f.setDirectWriteFallback(false);
     if (!f.open(QIODevice::WriteOnly)) {
         if (error)
-            *error = QStringLiteral("Could not open temp file for ") + path + QStringLiteral(": ") + f.errorString();
+            *error = QStringLiteral("Could not open temp file for ") + targetPath + QStringLiteral(": ") + f.errorString();
         return false;
     }
     if (f.write(data) != data.size()) {
         const QString errStr = f.errorString();
         f.cancelWriting();
         if (error)
-            *error = QStringLiteral("Could not finish writing ") + path + QStringLiteral(": ") + errStr;
+            *error = QStringLiteral("Could not finish writing ") + targetPath + QStringLiteral(": ") + errStr;
         return false;
     }
     if (!f.commit()) {
         if (error)
-            *error = QStringLiteral("Could not commit atomic save for ") + path + QStringLiteral(": ") + f.errorString();
+            *error = QStringLiteral("Could not commit atomic save for ") + targetPath + QStringLiteral(": ") + f.errorString();
         return false;
     }
+    if (hadOrig)
+        ::chmod(dstLocal.constData(), origStat.st_mode & 07777);
+    if (!fsyncParentDir(targetPath, error))
+        return false;
     return true;
 }
 
@@ -1792,15 +1837,21 @@ bool DocumentIo::htmlToDocx(const QString &path, const QString &html, QString *e
     const QByteArray documentXml = blocksToDocumentXml(blocks).toUtf8();
 
     // Never delete the destination before the new DOCX is fully written and validated.
-    // Write to a sibling temp file in the same directory, verify health, fsync, then atomically rename.
-    const QFileInfo fi(path);
+    // Resolve symlinks to the canonical target so symlinks are preserved, write to a sibling
+    // temp file in the target's directory, preserve permissions, fsync temp file, verify health,
+    // atomically rename, and fsync the parent directory.
+    const QString targetPath = resolveSaveTarget(path);
+    const QFileInfo fi(targetPath);
     const QString dirPath = fi.absolutePath();
     const QString tmpPath = dirPath + QStringLiteral("/.") + fi.fileName()
         + QStringLiteral(".monastery-%1-%2.tmp")
               .arg(QCoreApplication::applicationPid())
               .arg(QRandomGenerator::global()->generate());
     const QByteArray tmpLocal = QFile::encodeName(tmpPath);
-    const QByteArray dstLocal = QFile::encodeName(fi.absoluteFilePath());
+    const QByteArray dstLocal = QFile::encodeName(targetPath);
+
+    struct stat origStat {};
+    const bool hadOrig = (::stat(dstLocal.constData(), &origStat) == 0);
 
     zipFile zf = zipOpen(tmpLocal.constData(), APPEND_STATUS_CREATE);
     if (!zf) {
@@ -1818,15 +1869,40 @@ bool DocumentIo::htmlToDocx(const QString &path, const QString &html, QString *e
     if (!ok) {
         QFile::remove(tmpPath);
         if (error)
-            *error = QStringLiteral("Could not write docx parts: ") + path;
+            *error = QStringLiteral("Could not write docx parts: ") + targetPath;
         return false;
     }
 
-    // Flush temp file to disk before atomic replace
+    if (hadOrig) {
+        if (::chmod(tmpLocal.constData(), origStat.st_mode & 07777) != 0) {
+            const int savedErr = errno;
+            QFile::remove(tmpPath);
+            if (error)
+                *error = QStringLiteral("Could not preserve permissions on ") + targetPath
+                         + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(savedErr));
+            return false;
+        }
+    }
+
+    // Flush temp file to disk and verify fsync succeeded before atomic replace
     const int fd = ::open(tmpLocal.constData(), O_RDONLY);
-    if (fd >= 0) {
-        ::fsync(fd);
-        ::close(fd);
+    if (fd < 0) {
+        const int savedErr = errno;
+        QFile::remove(tmpPath);
+        if (error)
+            *error = QStringLiteral("Could not open temp docx for fsync: ")
+                     + QString::fromLocal8Bit(std::strerror(savedErr));
+        return false;
+    }
+    const int fsyncRc = ::fsync(fd);
+    const int fsyncErr = errno;
+    ::close(fd);
+    if (fsyncRc != 0) {
+        QFile::remove(tmpPath);
+        if (error)
+            *error = QStringLiteral("fsync failed on temp docx: ")
+                     + QString::fromLocal8Bit(std::strerror(fsyncErr));
+        return false;
     }
 
     QString health;
@@ -1838,12 +1914,24 @@ bool DocumentIo::htmlToDocx(const QString &path, const QString &html, QString *e
     }
 
     if (::rename(tmpLocal.constData(), dstLocal.constData()) != 0) {
+        const int savedErr = errno;
         QFile::remove(tmpPath);
         if (error)
-            *error = QStringLiteral("Could not atomically replace docx: ") + path;
+            *error = QStringLiteral("Could not atomically replace docx: ") + targetPath
+                     + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(savedErr));
         return false;
     }
+
+    if (!fsyncParentDir(targetPath, error))
+        return false;
     return true;
+}
+
+bool DocumentIo::writeTextAtomic(const QString &path, const QByteArray &data, QString *error)
+{
+    if (error)
+        error->clear();
+    return writeUtf8File(path, data, error);
 }
 
 QString DocumentIo::htmlFromFile(const QString &path, QString *error)
