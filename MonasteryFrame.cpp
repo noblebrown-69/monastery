@@ -1,3 +1,4 @@
+#include <QPointer>
 #include "MonasteryFrame.h"
 #include "MonasteryEditor.h"
 #include "Theme.h"
@@ -15,6 +16,7 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFile>
+#include <QSaveFile>
 #include <QTextStream>
 #include <QMessageBox>
 #include <QDir>
@@ -42,6 +44,8 @@
 #include <QEventLoop>
 #include <QDialog>
 #include <QLineEdit>
+#include <QCheckBox>
+#include <QSpinBox>
 #include <QDialogButtonBox>
 #include <QStringConverter>
 #include <QSettings>
@@ -499,7 +503,9 @@ static int scriptedRestoreChoice()
     if (env == QLatin1String("yes") || env == QLatin1String("restore"))
         return 1;
     const QStringList args = QCoreApplication::arguments();
-    if (args.contains(QStringLiteral("--restore-no")))
+    if (args.contains(QStringLiteral("--restore-no"))
+        || args.contains(QStringLiteral("--bench"))
+        || args.contains(QStringLiteral("--self-test")))
         return 0;
     if (args.contains(QStringLiteral("--restore-yes")))
         return 1;
@@ -610,11 +616,29 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     editMenu->addAction(m_pasteAction);
     editMenu->addSeparator();
     editMenu->addAction(m_findAction);
+    editMenu->addAction(m_replaceAction);
     editMenu->addSeparator();
     editMenu->addAction(m_pageBreakAction);
     editMenu->addAction(m_checklistAction);
+    QMenu *styleMenu = editMenu->addMenu("Paragraph &Style");
+    styleMenu->addAction(m_styleNormalAction);
+    styleMenu->addAction(m_styleH1Action);
+    styleMenu->addAction(m_styleH2Action);
+    styleMenu->addAction(m_styleH3Action);
     editMenu->addSeparator();
     editMenu->addAction(m_narrowMarginsAction);
+    QMenu *tableMenu = m_menuBar->addMenu("&Table");
+    tableMenu->addAction(m_insertTableAction);
+    tableMenu->addSeparator();
+    tableMenu->addAction(m_tableAddRowAboveAction);
+    tableMenu->addAction(m_tableAddRowBelowAction);
+    tableMenu->addAction(m_tableAddColLeftAction);
+    tableMenu->addAction(m_tableAddColRightAction);
+    tableMenu->addSeparator();
+    tableMenu->addAction(m_tableDelRowAction);
+    tableMenu->addAction(m_tableDelColAction);
+    tableMenu->addAction(m_tableDelTableAction);
+
     QMenu *viewMenu = m_menuBar->addMenu("&View");
     viewMenu->addAction(m_focusModeAction);
 
@@ -628,10 +652,28 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
         m_themeGroup->addAction(action);
         const ThemeId id = th.themeId;
         connect(action, &QAction::triggered, this, [this, id](bool checked) {
-            if (checked)
+            if (checked) {
+                // A manual pick overrides "Follow BushidOS theme".
+                QSettings s(QStringLiteral("Monastery"), QStringLiteral("Monastery"));
+                s.setValue(QStringLiteral("followBushidos"), false);
+                if (m_followBushidosAction) {
+                    const QSignalBlocker b(m_followBushidosAction);
+                    m_followBushidosAction->setChecked(false);
+                }
                 applyTheme(id);
+            }
         });
     }
+    themeMenu->addSeparator();
+    m_followBushidosAction = themeMenu->addAction(QStringLiteral("Follow BushidOS theme"));
+    m_followBushidosAction->setCheckable(true);
+    m_followBushidosAction->setToolTip(QStringLiteral("Use BushidOS Neon automatically when the desktop theme is BushidOS-Neon"));
+    connect(m_followBushidosAction, &QAction::toggled, this, [this](bool on) {
+        QSettings s(QStringLiteral("Monastery"), QStringLiteral("Monastery"));
+        s.setValue(QStringLiteral("followBushidos"), on);
+        const ThemeId saved = themeIdFromString(s.value(QStringLiteral("theme"), QStringLiteral("leather")).toString());
+        applyTheme(on && bushidosNeonActive() ? ThemeId::Neon : saved, false);
+    });
 
     mainLayout->addWidget(m_menuBar);
 
@@ -671,6 +713,14 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     m_toolBar->addAction(m_openAction);
     m_toolBar->addAction(m_saveAction);
     m_toolBar->addSeparator();
+    m_styleCombo = new QComboBox();
+    m_styleCombo->addItem(QStringLiteral("Normal"), QStringLiteral("p"));
+    m_styleCombo->addItem(QStringLiteral("Heading 1"), QStringLiteral("h1"));
+    m_styleCombo->addItem(QStringLiteral("Heading 2"), QStringLiteral("h2"));
+    m_styleCombo->addItem(QStringLiteral("Heading 3"), QStringLiteral("h3"));
+    m_styleCombo->setToolTip(QStringLiteral("Paragraph Style"));
+    connect(m_styleCombo, QOverload<int>::of(&QComboBox::activated), this, &MonasteryFrame::onStyleChanged);
+    m_toolBar->addWidget(m_styleCombo);
     m_fontCombo = new QFontComboBox();
     m_fontCombo->setEditable(true);
     m_fontCombo->setCurrentFont(QFont("Noto Serif"));
@@ -728,13 +778,19 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
         m_wordCountLabel->setText(QString("Words: %1").arg(count));
     });
     connect(m_editor, &MonasteryEditor::selectionFontChanged, this, &MonasteryFrame::onSelectionFontChanged);
+    connect(m_editor, &MonasteryEditor::selectionStyleChanged, this, &MonasteryFrame::onSelectionStyleChanged);
     connect(m_editor, &MonasteryEditor::dirtyChanged, this, [this](bool) {
         updateTitleBar();
     });
     connect(m_editor, &MonasteryEditor::ready, this, [this](bool ok) {
         if (ok) {
-            applyTheme(m_currentTheme.themeId);
-            QTimer::singleShot(150, this, &MonasteryFrame::maybeRestoreAutosave);
+            m_editor->applyTheme(m_currentTheme);
+            if (m_narrowMargins) {
+                m_editor->webView()->page()->runJavaScript(
+                    QStringLiteral("var p = document.querySelector('.page'); if (p) p.style.padding = '0.5in 0.5in';"));
+            }
+            const bool hasAutosave = QFileInfo::exists(m_docsDir + QStringLiteral("/Monastery_AutoSave.html"));
+            QTimer::singleShot(hasAutosave ? 150 : 0, this, &MonasteryFrame::maybeRestoreAutosave);
         }
     });
     connect(m_editor->webView()->page(), &QWebEnginePage::pdfPrintingFinished,
@@ -752,22 +808,7 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
 
     setLayout(mainLayout);
 
-    // Global stylesheet for dark leather theme (QMessageBox + QFileDialog)
-    qApp->setStyleSheet("QMessageBox { background-color: #3C2F2F; color: #D4AF37; }"
-                        "QMessageBox QLabel { color: #D4AF37; font-weight: bold; }"
-                        "QMessageBox QPushButton { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; padding: 5px; }"
-                        "QMessageBox QPushButton:hover { background-color: #8B6F5A; }"
-                        "QFileDialog { background-color: #3C2F2F; color: #D4AF37; }"
-                        "QFileDialog QLabel, QFileDialog QLineEdit, QFileDialog QTreeView, QFileDialog QListView, QFileDialog QComboBox, QFileDialog QHeaderView::section { color: #D4AF37; background-color: #3C2F2F; }"
-                        "QFileDialog QPushButton { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; padding: 4px 8px; }"
-                        "QFileDialog QPushButton:hover { background-color: #8B6F5A; }"
-                        "QMenu { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; }"
-                        "QMenu::item:selected { background-color: #8B6F5A; color: #D4AF37; }"
-                        "QDialog { background-color: #3C2F2F; color: #D4AF37; }"
-                        "QDialog QLabel { color: #D4AF37; }"
-                        "QLineEdit { background-color: #5C4A3F; color: #F5E8C7; border: 1px solid #8B7355; padding: 4px; }"
-                        "QDialog QPushButton { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; padding: 5px; }");
-
+    // Global stylesheet and widget styling are applied once by applyTheme() below.
     setWindowIcon(QIcon(":/icons/monastery.png"));
 
     setMinimumSize(680, 460);  // lets us shrink freely while keeping UI usable
@@ -801,8 +842,8 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
 
     // Label refresh is callback-only; the editor polls JS without QEventLoop.
     m_wordCountPollTimer = new QTimer(this);
-    m_wordCountPollTimer->setInterval(900);
-    connect(m_wordCountPollTimer, &QTimer::timeout, this, &MonasteryFrame::updateWordCount);
+    m_wordCountPollTimer->setInterval(1500);
+    connect(m_wordCountPollTimer, &QTimer::timeout, this, [this]() { if (isMarkdownMode()) updateWordCount(); });  // lite: markdown only; rich-text count comes from wordCountChanged
     m_wordCountPollTimer->start();
 
     // Install event filter on child widgets for cursor updates
@@ -815,7 +856,16 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     updateWordCount();
 
     QSettings settings(QStringLiteral("Monastery"), QStringLiteral("Monastery"));
-    applyTheme(themeIdFromString(settings.value(QStringLiteral("theme"), QStringLiteral("leather")).toString()));
+    const bool followBushidos = settings.value(QStringLiteral("followBushidos"), true).toBool();
+    if (m_followBushidosAction) {
+        const QSignalBlocker blocker(m_followBushidosAction);
+        m_followBushidosAction->setChecked(followBushidos);
+    }
+    const ThemeId savedTheme = themeIdFromString(settings.value(QStringLiteral("theme"), QStringLiteral("leather")).toString());
+    if (followBushidos && bushidosNeonActive())
+        applyTheme(ThemeId::Neon, false);   // auto: never overwrite the saved manual theme
+    else
+        applyTheme(savedTheme);
 }
 
 MonasteryFrame::~MonasteryFrame() {
@@ -832,7 +882,24 @@ QString MonasteryFrame::getRealAppDir() {
 }
 
 void MonasteryFrame::createDocsFolder() {
-    m_docsDir = getRealAppDir() + "/Docs";
+    const QStringList args = QCoreApplication::arguments();
+    const bool isolatedMode = args.contains(QStringLiteral("--self-test"))
+                              || args.contains(QStringLiteral("--bench"));
+    const QString envDocs = QString::fromLocal8Bit(qgetenv("MONASTERY_DOCS_DIR")).trimmed();
+    if (!envDocs.isEmpty()) {
+        m_docsDir = envDocs;
+    } else if (isolatedMode) {
+        m_tempDocsDir = std::make_unique<QTemporaryDir>(
+            QDir::tempPath() + QStringLiteral("/monastery-isolated-docs-XXXXXX"));
+        if (m_tempDocsDir->isValid()) {
+            m_docsDir = m_tempDocsDir->path();
+        } else {
+            m_docsDir = QDir::tempPath() + QStringLiteral("/monastery-isolated-docs-")
+                        + QString::number(QCoreApplication::applicationPid());
+        }
+    } else {
+        m_docsDir = getRealAppDir() + QStringLiteral("/Docs");
+    }
     QDir().mkpath(m_docsDir);
 }
 
@@ -939,6 +1006,66 @@ void MonasteryFrame::createActions() {
     m_pageBreakAction = new QAction("Insert Page &Break", this);
     connect(m_pageBreakAction, &QAction::triggered, this, &MonasteryFrame::onInsertPageBreak);
 
+    m_insertTableAction = new QAction("&Insert Table...", this);
+    connect(m_insertTableAction, &QAction::triggered, this, &MonasteryFrame::onInsertTable);
+
+    m_tableAddRowAboveAction = new QAction("Add Row &Above", this);
+    connect(m_tableAddRowAboveAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addRowAbove")); });
+
+    m_tableAddRowBelowAction = new QAction("Add Row &Below", this);
+    connect(m_tableAddRowBelowAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addRowBelow")); });
+
+    m_tableAddColLeftAction = new QAction("Add Column &Left", this);
+    connect(m_tableAddColLeftAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addColLeft")); });
+
+    m_tableAddColRightAction = new QAction("Add Column &Right", this);
+    connect(m_tableAddColRightAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("addColRight")); });
+
+    m_tableDelRowAction = new QAction("Delete &Row", this);
+    connect(m_tableDelRowAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteRow")); });
+
+    m_tableDelColAction = new QAction("Delete &Column", this);
+    connect(m_tableDelColAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteCol")); });
+
+    m_tableDelTableAction = new QAction("Delete &Table", this);
+    connect(m_tableDelTableAction, &QAction::triggered, this, [this]() { onTableOp(QStringLiteral("deleteTable")); });
+
+    m_styleNormalAction = new QAction("&Normal", this);
+    m_styleNormalAction->setShortcut(QKeySequence("Ctrl+Alt+0"));
+    connect(m_styleNormalAction, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("p"));
+            onSelectionStyleChanged(QStringLiteral("p"));
+        }
+    });
+
+    m_styleH1Action = new QAction("Heading &1", this);
+    m_styleH1Action->setShortcut(QKeySequence("Ctrl+Alt+1"));
+    connect(m_styleH1Action, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("h1"));
+            onSelectionStyleChanged(QStringLiteral("h1"));
+        }
+    });
+
+    m_styleH2Action = new QAction("Heading &2", this);
+    m_styleH2Action->setShortcut(QKeySequence("Ctrl+Alt+2"));
+    connect(m_styleH2Action, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("h2"));
+            onSelectionStyleChanged(QStringLiteral("h2"));
+        }
+    });
+
+    m_styleH3Action = new QAction("Heading &3", this);
+    m_styleH3Action->setShortcut(QKeySequence("Ctrl+Alt+3"));
+    connect(m_styleH3Action, &QAction::triggered, this, [this]() {
+        if (!isMarkdownMode()) {
+            m_editor->applyBlockStyle(QStringLiteral("h3"));
+            onSelectionStyleChanged(QStringLiteral("h3"));
+        }
+    });
+
     m_narrowMarginsAction = new QAction("Narrow Margins", this);
     m_narrowMarginsAction->setCheckable(true);
     m_narrowMarginsAction->setChecked(false);
@@ -949,6 +1076,12 @@ void MonasteryFrame::createActions() {
     m_findAction->setShortcutContext(Qt::ApplicationShortcut);
     connect(m_findAction, &QAction::triggered, this, &MonasteryFrame::onFind);
     addAction(m_findAction);
+
+    m_replaceAction = new QAction("Find && &Replace...", this);
+    m_replaceAction->setShortcut(QKeySequence("Ctrl+H"));
+    m_replaceAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_replaceAction, &QAction::triggered, this, &MonasteryFrame::onReplace);
+    addAction(m_replaceAction);
 
     m_focusModeAction = new QAction("&Focus Mode", this);
     m_focusModeAction->setCheckable(true);
@@ -976,6 +1109,7 @@ void MonasteryFrame::onNew() {
     setMarkdownMode(false);
     m_editor->setHtml("<p></p>");
     m_currentFilePath.clear();
+    m_lastAutosavedRev = -1;
     m_editor->markClean();
     if (m_mdEdit) {
         QSignalBlocker block(m_mdEdit);
@@ -1010,18 +1144,23 @@ void MonasteryFrame::onAutoSave() {
     if (isMarkdownMode()) {
         if (!m_mdEdit || !m_mdEdit->document()->isModified())
             return;
+        const int rev = m_mdEdit->document()->revision();
+        if (rev == m_lastAutosavedMdRev)
+            return;
         const QString dest = hasNamedDocument()
             ? (QFileInfo(m_currentFilePath).absolutePath() + "/"
                + QFileInfo(m_currentFilePath).completeBaseName() + "_autosave.md")
             : (m_docsDir + "/Monastery_AutoSave.md");
-        QFile f(dest);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            f.write(m_mdEdit->toPlainText().toUtf8());
+        QString err;
+        if (DocumentIo::writeTextAtomic(dest, m_mdEdit->toPlainText().toUtf8(), &err)) {
+            m_lastAutosavedMdRev = rev;
             m_statusBar->showMessage("Auto-saved to " + dest);
         }
         return;
     }
-    m_editor->fetchHtml([this](const QString &html) {
+    m_editor->fetchHtmlIfDirtySince(m_lastAutosavedRev, [this, guard = QPointer<MonasteryFrame>(this)](bool changed, qint64 rev, const QString &html) {
+        if (!guard || !changed)
+            return;
         if (wouldClobberManuscript(html)) {
             m_statusBar->showMessage("Autosave skipped — empty or incomplete editor content");
             return;
@@ -1029,8 +1168,10 @@ void MonasteryFrame::onAutoSave() {
         const QString fileName = hasNamedDocument()
             ? autosaveSidecarPath()
             : (m_docsDir + "/Monastery_AutoSave.html");
-        if (writeHtmlFile(fileName, html))
+        if (writeHtmlFile(fileName, html)) {
+            m_lastAutosavedRev = rev;
             m_statusBar->showMessage("Auto-saved to " + fileName);
+        }
     });
 }
 
@@ -1228,6 +1369,64 @@ void MonasteryFrame::onInsertPageBreak() {
         "<div class=\"page-break\" style=\"page-break-after: always; border: none; border-top: 1px dashed #8B7355; margin: 30px 0;\"></div>");
 }
 
+void MonasteryFrame::onInsertTable() {
+    if (isMarkdownMode())
+        return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Insert Table"));
+    QVBoxLayout *lay = new QVBoxLayout(&dlg);
+
+    QHBoxLayout *rowRow = new QHBoxLayout;
+    rowRow->addWidget(new QLabel(QStringLiteral("Rows:")));
+    QSpinBox *rowsSpin = new QSpinBox(&dlg);
+    rowsSpin->setRange(1, 30);
+    rowsSpin->setValue(3);
+    rowRow->addWidget(rowsSpin);
+    lay->addLayout(rowRow);
+
+    QHBoxLayout *colRow = new QHBoxLayout;
+    colRow->addWidget(new QLabel(QStringLiteral("Columns:")));
+    QSpinBox *colsSpin = new QSpinBox(&dlg);
+    colsSpin->setRange(1, 12);
+    colsSpin->setValue(3);
+    colRow->addWidget(colsSpin);
+    lay->addLayout(colRow);
+
+    QCheckBox *headerCheck = new QCheckBox(QStringLiteral("Include header row"), &dlg);
+    headerCheck->setChecked(true);
+    lay->addWidget(headerCheck);
+
+    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(box);
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    m_editor->insertTable(rowsSpin->value(), colsSpin->value(), headerCheck->isChecked());
+    m_statusBar->showMessage(QStringLiteral("Inserted %1x%2 table").arg(rowsSpin->value()).arg(colsSpin->value()));
+}
+
+void MonasteryFrame::onTableOp(const QString &op) {
+    if (isMarkdownMode())
+        return;
+    if (op == QLatin1String("deleteTable") && !listenModeEnabled()) {
+        const auto reply = QMessageBox::question(
+            this,
+            QStringLiteral("Delete Table"),
+            QStringLiteral("Delete the entire table?"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (reply != QMessageBox::Yes)
+            return;
+    }
+    m_editor->tableOperation(op, [this, guard = QPointer<MonasteryFrame>(this)](bool ok) {
+        if (!guard) return;
+        if (!ok)
+            m_statusBar->showMessage(QStringLiteral("Place the cursor inside a table first"));
+    });
+}
+
 void MonasteryFrame::onBold() { if (!isMarkdownMode()) m_editor->execCommand("bold"); }
 
 void MonasteryFrame::onItalic()        { if (!isMarkdownMode()) m_editor->execCommand("italic"); }
@@ -1246,6 +1445,29 @@ void MonasteryFrame::onFontChanged(const QString &font) {
     if (isMarkdownMode())
         return;
     m_editor->applyFontFamily(font);
+}
+
+void MonasteryFrame::onStyleChanged(int index) {
+    if (isMarkdownMode() || !m_styleCombo || index < 0)
+        return;
+    const QString tag = m_styleCombo->itemData(index).toString();
+    if (!tag.isEmpty()) {
+        m_editor->applyBlockStyle(tag, [this, guard = QPointer<MonasteryFrame>(this)](bool applied) {
+            if (!guard || applied) return;
+            onSelectionStyleChanged(QStringLiteral("p"));
+            m_statusBar->showMessage(QStringLiteral("Exit the list before applying a heading style"));
+        });
+    }
+}
+
+void MonasteryFrame::onSelectionStyleChanged(const QString &blockTag) {
+    if (isMarkdownMode() || !m_styleCombo || m_styleCombo->hasFocus())
+        return;
+    const int idx = m_styleCombo->findData(blockTag.toLower());
+    if (idx >= 0) {
+        const QSignalBlocker block(m_styleCombo);
+        m_styleCombo->setCurrentIndex(idx);
+    }
 }
 
 
@@ -1346,6 +1568,10 @@ void MonasteryFrame::updateWordCount() {
 void MonasteryFrame::closeEvent(QCloseEvent *event) {
     if (m_restoreDialogUp) {
         event->ignore();
+        return;
+    }
+    if (m_listenQuitArmed) {
+        event->accept();
         return;
     }
     if (!confirmProceedIfDirty()) {
@@ -1539,9 +1765,14 @@ void MonasteryFrame::onSaveAs() {
     QString fileName = QFileDialog::getSaveFileName(this, "Save As", m_docsDir, kDocumentFilter, nullptr, QFileDialog::DontUseNativeDialog);
     if (fileName.isEmpty()) return;
     fileName = ensureDocumentSuffix(fileName);
+    const QString prevPath = m_currentFilePath;
     m_currentFilePath = fileName;
-    if (saveNow())
+    if (saveNow()) {
         updateTitleBar();
+    } else {
+        m_currentFilePath = prevPath;
+        updateTitleBar();
+    }
 }
 
 QIcon MonasteryFrame::createToolbarIcon(const QString &symbol) {
@@ -1586,7 +1817,7 @@ QString MonasteryFrame::autosaveSidecarPath() const {
 }
 
 void MonasteryFrame::updateTitleBar() {
-    const bool dirty = documentIsDirty();
+    const bool dirty = documentIsDirtyFast();
     QString title = QStringLiteral("Monastery — ") + documentDisplayName();
     if (dirty)
         title += QStringLiteral(" *");
@@ -1596,11 +1827,7 @@ void MonasteryFrame::updateTitleBar() {
 }
 
 bool MonasteryFrame::htmlLooksEmpty(const QString &html) const {
-    QString t = html;
-    t.replace(QRegularExpression("<[^>]+>"), QStringLiteral(" "));
-    t.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
-    t.replace(QStringLiteral("&#160;"), QStringLiteral(" "));
-    return t.trimmed().isEmpty();
+    return MonasteryEditor::htmlIsEmpty(html);
 }
 
 bool MonasteryFrame::wouldClobberManuscript(const QString &incoming) const {
@@ -1640,6 +1867,7 @@ bool MonasteryFrame::persistDocument(const QString &path, const QString &html, b
     m_statusBar->showMessage("Saved to " + path);
     if (markCleanAfter) {
         m_editor->markClean();
+        m_lastAutosavedRev = -1;
         updateTitleBar();
     }
     return true;
@@ -1666,23 +1894,27 @@ QString MonasteryFrame::waitForEditorHtml()
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < 8000) {
-        auto done = std::make_shared<bool>(false);
-        m_editor->fetchHtml([&](const QString &html) {
-            captured = html;
-            *done = true;
+        // UAF fix (laptop crash 2026-10-30 18:15, Shoin+0x1d9b7 in this lambda):
+        // the callback used to capture `done`/`captured` by reference and could fire
+        // after this 400 ms wait (or the whole function) had returned, writing through
+        // a dead stack slot. Capture a shared state object by value instead.
+        struct HtmlWait { bool done = false; QString html; QPointer<QEventLoop> loop; };
+        auto st = std::make_shared<HtmlWait>();
+        m_editor->fetchHtml([st](const QString &html) {
+            st->html = html;
+            st->done = true;
+            if (st->loop)
+                st->loop->quit();
         });
-        if (!*done) {
+        if (!st->done) {
             QEventLoop loop;
-            QTimer pump;
-            pump.setInterval(15);
-            QObject::connect(&pump, &QTimer::timeout, [&]() {
-                if (*done)
-                    loop.quit();
-            });
-            pump.start();
+            st->loop = &loop;
             QTimer::singleShot(400, &loop, &QEventLoop::quit);
             loop.exec();
+            st->loop = nullptr;
         }
+        if (st->done)
+            captured = st->html;
         if (!htmlLooksEmpty(captured))
             return captured;
         QEventLoop pause;
@@ -1740,6 +1972,14 @@ void MonasteryFrame::maybeRestoreAutosave() {
     file.close();
 
     auto finishListen = [this](const QString &opened, const QString &recovery) {
+        if (QCoreApplication::arguments().contains(QStringLiteral("--bench"))) {
+            runBenchMode();
+            return;
+        }
+        if (QCoreApplication::arguments().contains(QStringLiteral("--self-test"))) {
+            runSelfTestMode();
+            return;
+        }
         if (listenModeEnabled()) {
             emitListenHealth(opened, recovery);
             if (!maybeStartListenPrint())
@@ -1809,59 +2049,126 @@ void MonasteryFrame::setupFindDialog() {
         return;
 
     m_findDialog = new QDialog(this);
-    m_findDialog->setWindowTitle("Find");
+    m_findDialog->setWindowTitle("Find & Replace");
     m_findDialog->setModal(false);
+    m_findDialog->setMinimumWidth(380);
     QVBoxLayout *layout = new QVBoxLayout(m_findDialog);
-    QLabel *label = new QLabel("Find:");
+
+    QHBoxLayout *findRow = new QHBoxLayout;
+    QLabel *findLabel = new QLabel("Find:");
+    findLabel->setMinimumWidth(62);
     m_findEdit = new QLineEdit(m_findDialog);
-    layout->addWidget(label);
-    layout->addWidget(m_findEdit);
+    findRow->addWidget(findLabel);
+    findRow->addWidget(m_findEdit, 1);
+    layout->addLayout(findRow);
+
+    m_replaceRow = new QWidget(m_findDialog);
+    QHBoxLayout *repLayout = new QHBoxLayout(m_replaceRow);
+    repLayout->setContentsMargins(0, 0, 0, 0);
+    QLabel *repLabel = new QLabel("Replace:");
+    repLabel->setMinimumWidth(62);
+    m_replaceEdit = new QLineEdit(m_replaceRow);
+    repLayout->addWidget(repLabel);
+    repLayout->addWidget(m_replaceEdit, 1);
+    layout->addWidget(m_replaceRow);
+
+    QHBoxLayout *optRow = new QHBoxLayout;
+    m_findCaseCheck = new QCheckBox("Match case", m_findDialog);
+    m_findStatusLabel = new QLabel(QString(), m_findDialog);
+    m_findStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    optRow->addWidget(m_findCaseCheck);
+    optRow->addStretch();
+    optRow->addWidget(m_findStatusLabel);
+    layout->addLayout(optRow);
 
     QHBoxLayout *buttons = new QHBoxLayout;
-    QPushButton *nextBtn = new QPushButton("Next");
     QPushButton *prevBtn = new QPushButton("Previous");
+    QPushButton *nextBtn = new QPushButton("Next");
+    m_replaceBtn = new QPushButton("Replace");
+    m_replaceAllBtn = new QPushButton("Replace All");
     QPushButton *closeBtn = new QPushButton("Close");
     buttons->addWidget(prevBtn);
     buttons->addWidget(nextBtn);
+    buttons->addWidget(m_replaceBtn);
+    buttons->addWidget(m_replaceAllBtn);
     buttons->addWidget(closeBtn);
     layout->addLayout(buttons);
 
     connect(nextBtn, &QPushButton::clicked, this, &MonasteryFrame::onFindNext);
     connect(prevBtn, &QPushButton::clicked, this, &MonasteryFrame::onFindPrevious);
+    connect(m_replaceBtn, &QPushButton::clicked, this, &MonasteryFrame::onReplaceCurrent);
+    connect(m_replaceAllBtn, &QPushButton::clicked, this, &MonasteryFrame::onReplaceAll);
     connect(closeBtn, &QPushButton::clicked, m_findDialog, &QDialog::hide);
     connect(m_findEdit, &QLineEdit::returnPressed, this, &MonasteryFrame::onFindNext);
+    connect(m_replaceEdit, &QLineEdit::returnPressed, this, &MonasteryFrame::onReplaceCurrent);
 }
 
 void MonasteryFrame::runFind(bool backward) {
     if (!m_findEdit)
         return;
     const QString needle = m_findEdit->text();
-    if (needle.isEmpty())
+    if (needle.isEmpty()) {
+        if (m_findStatusLabel)
+            m_findStatusLabel->clear();
         return;
+    }
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
     if (isMarkdownMode() && m_mdEdit) {
         QTextDocument::FindFlags flags;
         if (backward)
             flags |= QTextDocument::FindBackward;
-        if (!m_mdEdit->find(needle, flags)) {
+        if (matchCase)
+            flags |= QTextDocument::FindCaseSensitively;
+        bool found = m_mdEdit->find(needle, flags);
+        if (!found) {
             QTextCursor c = m_mdEdit->textCursor();
             c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
             m_mdEdit->setTextCursor(c);
-            m_mdEdit->find(needle, flags);
+            found = m_mdEdit->find(needle, flags);
         }
+        if (m_findStatusLabel)
+            m_findStatusLabel->setText(found ? QStringLiteral("Found") : QStringLiteral("Not found"));
         return;
     }
-    QWebEnginePage::FindFlags flags{};
-    if (backward)
-        flags |= QWebEnginePage::FindBackward;
-    m_editor->webView()->page()->findText(needle, flags);
+    m_editor->findText(needle, backward, matchCase,
+                       [this, guard = QPointer<MonasteryFrame>(this)](bool found, int idx, int total) {
+        if (!guard || !m_findStatusLabel)
+            return;
+        if (found)
+            m_findStatusLabel->setText(QStringLiteral("Match %1 of %2").arg(idx).arg(total));
+        else
+            m_findStatusLabel->setText(QStringLiteral("Not found"));
+    });
 }
 
 void MonasteryFrame::onFind() {
     setupFindDialog();
+    m_findDialog->setWindowTitle("Find");
+    if (m_replaceRow) m_replaceRow->setVisible(false);
+    if (m_replaceBtn) m_replaceBtn->setVisible(false);
+    if (m_replaceAllBtn) m_replaceAllBtn->setVisible(false);
+    m_findDialog->adjustSize();
     m_findDialog->show();
     m_findDialog->raise();
     m_findEdit->setFocus();
     m_findEdit->selectAll();
+}
+
+void MonasteryFrame::onReplace() {
+    setupFindDialog();
+    m_findDialog->setWindowTitle("Find & Replace");
+    if (m_replaceRow) m_replaceRow->setVisible(true);
+    if (m_replaceBtn) m_replaceBtn->setVisible(true);
+    if (m_replaceAllBtn) m_replaceAllBtn->setVisible(true);
+    m_findDialog->adjustSize();
+    m_findDialog->show();
+    m_findDialog->raise();
+    if (m_findEdit->text().isEmpty()) {
+        m_findEdit->setFocus();
+    } else {
+        m_replaceEdit->setFocus();
+        m_replaceEdit->selectAll();
+    }
 }
 
 void MonasteryFrame::onFindNext() {
@@ -1870,6 +2177,89 @@ void MonasteryFrame::onFindNext() {
 
 void MonasteryFrame::onFindPrevious() {
     runFind(true);
+}
+
+void MonasteryFrame::onReplaceCurrent() {
+    if (!m_findEdit || !m_replaceEdit)
+        return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty())
+        return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextCursor c = m_mdEdit->textCursor();
+        const Qt::CaseSensitivity cs = matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        if (!c.hasSelection() || QString::compare(c.selectedText(), needle, cs) != 0) {
+            runFind(false);
+            c = m_mdEdit->textCursor();
+            if (!c.hasSelection() || QString::compare(c.selectedText(), needle, cs) != 0)
+                return;
+        }
+        c.insertText(repl);
+        m_mdEdit->setTextCursor(c);
+        runFind(false);
+        if (m_findStatusLabel)
+            m_findStatusLabel->setText(QStringLiteral("Replaced"));
+        return;
+    }
+
+    m_editor->replaceCurrent(needle, repl, matchCase,
+                             [this, guard = QPointer<MonasteryFrame>(this)](int replaced, int remaining, int idx) {
+        if (!guard || !m_findStatusLabel)
+            return;
+        if (replaced <= 0)
+            m_findStatusLabel->setText(QStringLiteral("Not found"));
+        else if (remaining > 0)
+            m_findStatusLabel->setText(QStringLiteral("Replaced (next %1 of %2)").arg(idx).arg(remaining));
+        else
+            m_findStatusLabel->setText(QStringLiteral("Replaced (no more matches)"));
+    });
+}
+
+void MonasteryFrame::onReplaceAll() {
+    if (!m_findEdit || !m_replaceEdit)
+        return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty())
+        return;
+    const QString repl = m_replaceEdit->text();
+    const bool matchCase = m_findCaseCheck && m_findCaseCheck->isChecked();
+
+    if (isMarkdownMode() && m_mdEdit) {
+        QTextDocument *doc = m_mdEdit->document();
+        QTextDocument::FindFlags flags;
+        if (matchCase)
+            flags |= QTextDocument::FindCaseSensitively;
+        QTextCursor editCursor(doc);
+        editCursor.beginEditBlock();
+        int count = 0;
+        QTextCursor found(doc);
+        found.movePosition(QTextCursor::Start);
+        while (true) {
+            found = doc->find(needle, found, flags);
+            if (found.isNull())
+                break;
+            found.insertText(repl);
+            ++count;
+        }
+        editCursor.endEditBlock();
+        if (m_findStatusLabel)
+            m_findStatusLabel->setText(count > 0
+                ? QStringLiteral("Replaced %1").arg(count)
+                : QStringLiteral("Not found"));
+        return;
+    }
+
+    m_editor->replaceAll(needle, repl, matchCase,
+                         [this, guard = QPointer<MonasteryFrame>(this)](int replaced) {
+        if (!guard || !m_findStatusLabel)
+            return;
+        m_findStatusLabel->setText(replaced > 0
+            ? QStringLiteral("Replaced %1").arg(replaced)
+            : QStringLiteral("Not found"));
+    });
 }
 
 void MonasteryFrame::onToggleFocusMode() {
@@ -1890,6 +2280,8 @@ void MonasteryFrame::applyUiFont(const Theme &theme)
         ui.setFamilies({"IBM Plex Mono", "Fixed", "Courier New", "DejaVu Sans Mono", "sans-serif"});
     else if (theme.themeId == ThemeId::Leather)
         ui.setFamilies({"Noto Serif", "Georgia", "serif"});
+    else if (theme.themeId == ThemeId::Neon)
+        ui.setFamilies({"Noto Sans", "DejaVu Sans", "sans-serif"});
     else
         ui.setFamilies({"Courier New", "Liberation Mono", "DejaVu Sans Mono", "monospace"});
     ui.setPointSize(10);
@@ -1941,16 +2333,30 @@ void MonasteryFrame::colorizeToolbarIcons(const Theme &theme)
     m_checklistAction->setIcon(tinted(QStringLiteral(":/icons/checklist.png")));
 }
 
-void MonasteryFrame::applyTheme(ThemeId id)
+void MonasteryFrame::applyTheme(ThemeId id, bool persist)
 {
     const Theme t = themeForId(id);
     m_currentTheme = t;
-    applyUiFont(t);
+    if (!m_chromeThemeApplied || m_appliedChromeTheme != id) {
+        m_chromeThemeApplied = true;
+        m_appliedChromeTheme = id;
+        applyUiFont(t);
 
     const QString chromeFg = t.pageAsObject ? t.pageBg : t.textOnChrome;
     const QString btnCss = QStringLiteral("border: none; background: transparent; color: %1;").arg(t.textOnChrome);
 
-    setStyleSheet(QStringLiteral("QWidget { background-color: %1; }").arg(t.chromeBg));
+    const QString neonQss = (t.themeId == ThemeId::Neon) ? neonExtraQss() : QString();
+    setStyleSheet(QStringLiteral("QWidget { background-color: %1; }").arg(t.chromeBg) + neonQss);
+    if (m_mdEdit) {
+        if (t.themeId == ThemeId::Neon)
+            m_mdEdit->setStyleSheet(QStringLiteral(
+                "QPlainTextEdit { background-color: #0f0d18; color: #ecebf7; border: none;"
+                " selection-background-color: #c0176e; selection-color: #ffffff; }"));
+        else
+            m_mdEdit->setStyleSheet(QStringLiteral(
+                "QPlainTextEdit { background-color: #1e1a17; color: #F5E8C7; border: none;"
+                " selection-background-color: #5C4A3F; }"));
+    }
 
     if (m_titleBar)
         m_titleBar->setStyleSheet(QStringLiteral("background-color: %1;").arg(t.chromeBg));
@@ -2018,8 +2424,8 @@ void MonasteryFrame::applyTheme(ThemeId id)
         "QMenu { background-color: __MENUBG__; color: __MENUFG__; border: 1px solid __BG__; }"
         "QMenu::item:selected { background-color: __SELBG__; color: __SELFG__; }"
         "QDialog { background-color: __BG__; color: __FG__; }"
-        "QDialog QLabel { color: __FG__; }"
-        "QLineEdit { background-color: __LO__; color: __CHROMEFG__; border: 1px solid __HI__; padding: 4px; }"
+        "QDialog QLabel, QDialog QCheckBox { color: __FG__; }"
+        "QLineEdit, QSpinBox { background-color: __LO__; color: __CHROMEFG__; border: 1px solid __HI__; padding: 4px; }"
         "QDialog QPushButton { background-color: __MID__; color: __FG__; border: 1px solid __BG__; padding: 5px; }");
     dialogCss.replace(QStringLiteral("__BG__"), t.chromeBg);
     dialogCss.replace(QStringLiteral("__FG__"), t.textOnChrome);
@@ -2031,9 +2437,11 @@ void MonasteryFrame::applyTheme(ThemeId id)
     dialogCss.replace(QStringLiteral("__SELBG__"), t.menuSelectedBg);
     dialogCss.replace(QStringLiteral("__SELFG__"), t.menuSelectedFg);
     dialogCss.replace(QStringLiteral("__CHROMEFG__"), chromeFg);
+    dialogCss += neonQss;
     qApp->setStyleSheet(dialogCss);
 
     colorizeToolbarIcons(t);
+    }
 
     if (m_themeGroup) {
         const QSignalBlocker blocker(m_themeGroup);
@@ -2050,8 +2458,10 @@ void MonasteryFrame::applyTheme(ThemeId id)
             QStringLiteral("var p = document.querySelector('.page'); if (p) p.style.padding = '%1';").arg(padding));
     }
 
-    QSettings settings(QStringLiteral("Monastery"), QStringLiteral("Monastery"));
-    settings.setValue(QStringLiteral("theme"), t.id);
+    if (persist) {
+        QSettings settings(QStringLiteral("Monastery"), QStringLiteral("Monastery"));
+        settings.setValue(QStringLiteral("theme"), t.id);
+    }
 }
 
 bool MonasteryFrame::isMarkdownSourcePath(const QString &path) const
@@ -2069,12 +2479,18 @@ void MonasteryFrame::setFormatActionsEnabled(bool on)
     const QList<QAction *> acts = {
         m_boldAction, m_italicAction, m_underlineAction,
         m_alignLeftAction, m_alignCenterAction, m_alignRightAction, m_justifyAction,
-        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction
+        m_bulletAction, m_numberAction, m_checklistAction, m_pageBreakAction,
+        m_insertTableAction, m_tableAddRowAboveAction, m_tableAddRowBelowAction,
+        m_tableAddColLeftAction, m_tableAddColRightAction,
+        m_tableDelRowAction, m_tableDelColAction, m_tableDelTableAction,
+        m_styleNormalAction, m_styleH1Action, m_styleH2Action, m_styleH3Action
     };
     for (QAction *a : acts) {
         if (a)
             a->setEnabled(on);
     }
+    if (m_styleCombo)
+        m_styleCombo->setEnabled(on);
     if (m_fontCombo)
         m_fontCombo->setEnabled(on);
     if (m_sizeCombo)
@@ -2093,6 +2509,15 @@ void MonasteryFrame::setMarkdownMode(bool on)
         m_editorStack->setCurrentWidget(on ? static_cast<QWidget *>(m_mdEdit)
                                           : static_cast<QWidget *>(m_editor));
     setFormatActionsEnabled(!on);
+}
+
+bool MonasteryFrame::documentIsDirtyFast() const
+{
+    if (isMarkdownMode())
+        return m_mdEdit && m_mdEdit->document()->isModified();
+    if (!m_editor)
+        return false;
+    return m_editor->isDirty();
 }
 
 bool MonasteryFrame::documentIsDirty() const
@@ -2133,6 +2558,7 @@ bool MonasteryFrame::loadHtmlDocument(const QString &path)
     setMarkdownMode(false);
     m_editor->setHtml(html);
     m_currentFilePath = path;
+    m_lastAutosavedRev = -1;
     m_editor->markClean();
     updateTitleBar();
     m_statusBar->showMessage("File opened: " + path);
@@ -2175,19 +2601,14 @@ bool MonasteryFrame::saveMarkdownNow()
         m_statusBar->showMessage("No markdown buffer to save");
         return false;
     }
-    QFile file(m_currentFilePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    QString err;
+    if (!DocumentIo::writeTextAtomic(m_currentFilePath, m_mdEdit->toPlainText().toUtf8(), &err)) {
         QMessageBox::warning(this, "Save Failed",
-                             "Could not write:\n" + m_currentFilePath);
-        return false;
-    }
-    const QByteArray bytes = m_mdEdit->toPlainText().toUtf8();
-    if (file.write(bytes) != bytes.size()) {
-        QMessageBox::warning(this, "Save Failed",
-                             "Short write:\n" + m_currentFilePath);
+                             "Could not commit atomic save:\n" + m_currentFilePath + "\n" + err);
         return false;
     }
     m_mdEdit->document()->setModified(false);
+    m_lastAutosavedMdRev = -1;
     updateTitleBar();
     m_statusBar->showMessage("Saved to " + m_currentFilePath);
     return true;
@@ -2293,8 +2714,653 @@ void MonasteryFrame::emitListenHealth(const QString &openedPath, const QString &
 
     listenLogPrinters();
 
+    listenLog("version", QCoreApplication::applicationVersion());
     listenLog("still_running", QStringLiteral("yes"));
     listenLog("health", healthOk ? QStringLiteral("ok") : QStringLiteral("fail"));
+}
+
+void MonasteryFrame::runBenchMode()
+{
+    if (!m_editor || !m_editor->webView() || !m_editor->webView()->page()) {
+        listenLog("health", QStringLiteral("fail"));
+        QCoreApplication::quit();
+        return;
+    }
+    QTimer::singleShot(120, this, [this, guard = QPointer<MonasteryFrame>(this)]() {
+        if (!guard)
+            return;
+        const QString js = QStringLiteral(
+            "(function(){"
+            "  const ed = document.getElementById('editor');"
+            "  if (!ed) return { ok: false };"
+            "  const t0 = performance.now();"
+            "  let legacyWc = 0;"
+            "  for (let i = 0; i < 10; i++) { legacyWc = (ed.innerText || '').trim().split(/\\s+/).filter(Boolean).length; }"
+            "  const legacyUs = ((performance.now() - t0) * 1000) / 10;"
+            "  const t1 = performance.now();"
+            "  let fastWc = 0;"
+            "  for (let i = 0; i < 50; i++) { window._wordCountRev = -1; fastWc = getWordCount(); }"
+            "  const fastDirtyUs = ((performance.now() - t1) * 1000) / 50;"
+            "  const t2 = performance.now();"
+            "  for (let i = 0; i < 1000; i++) { fastWc = getWordCount(); }"
+            "  const fastIdleUs = ((performance.now() - t2) * 1000) / 1000;"
+            "  const t3 = performance.now();"
+            "  for (let i = 0; i < 50; i++) { getSelectionFont(); }"
+            "  const selUs = ((performance.now() - t3) * 1000) / 50;"
+            "  const t4 = performance.now();"
+            "  const p = ed.querySelector('p') || ed;"
+            "  const range = document.createRange();"
+            "  range.selectNodeContents(p);"
+            "  range.collapse(false);"
+            "  const sel = window.getSelection();"
+            "  sel.removeAllRanges(); sel.addRange(range);"
+            "  for (let i = 0; i < 50; i++) {"
+            "    document.execCommand('insertText', false, 'x');"
+            "    bumpRevision(true);"
+            "    pollEditorSnapshot(true);"
+            "  }"
+            "  const typeMs = performance.now() - t4;"
+            "  const t5 = performance.now();"
+            "  const htmlLen = ed.innerHTML.length;"
+            "  const htmlPullMs = performance.now() - t5;"
+            "  window.monasteryDirty = false;"
+            "  return { ok: true, legacyWc: legacyWc, fastWc: fastWc, legacyUs: legacyUs, "
+            "           fastDirtyUs: fastDirtyUs, fastIdleUs: fastIdleUs, selUs: selUs, "
+            "           typeMs: typeMs, htmlPullMs: htmlPullMs, htmlLen: htmlLen };"
+            "})()"
+        );
+        m_editor->webView()->page()->runJavaScript(
+            js,
+            [guard](const QVariant &v) {
+                if (!guard)
+                    return;
+                const QVariantMap m = v.toMap();
+                if (!m.value(QStringLiteral("ok")).toBool()) {
+                    listenLog("health", QStringLiteral("fail"));
+                    QCoreApplication::quit();
+                    return;
+                }
+                listenLog("bench_legacy_wc", QString::number(m.value(QStringLiteral("legacyWc")).toInt()));
+                listenLog("bench_fast_wc", QString::number(m.value(QStringLiteral("fastWc")).toInt()));
+                listenLog("bench_legacy_wc_us", QString::number(m.value(QStringLiteral("legacyUs")).toDouble(), 'f', 1));
+                listenLog("bench_fast_wc_dirty_us", QString::number(m.value(QStringLiteral("fastDirtyUs")).toDouble(), 'f', 1));
+                listenLog("bench_fast_wc_idle_us", QString::number(m.value(QStringLiteral("fastIdleUs")).toDouble(), 'f', 2));
+                listenLog("bench_sel_font_us", QString::number(m.value(QStringLiteral("selUs")).toDouble(), 'f', 1));
+                listenLog("bench_typing_50_ms", QString::number(m.value(QStringLiteral("typeMs")).toDouble(), 'f', 2));
+                listenLog("bench_html_pull_ms", QString::number(m.value(QStringLiteral("htmlPullMs")).toDouble(), 'f', 2));
+                listenLog("bench_html_bytes", QString::number(m.value(QStringLiteral("htmlLen")).toInt()));
+                guard->m_editor->markClean();
+                guard->m_listenQuitArmed = true;
+                listenLog("health", QStringLiteral("ok"));
+                QCoreApplication::quit();
+            });
+    });
+}
+
+void MonasteryFrame::runSelfTestMode()
+{
+    if (!m_editor || !m_editor->webView() || !m_editor->webView()->page()) {
+        listenLog("health", QStringLiteral("fail"));
+        QCoreApplication::quit();
+        return;
+    }
+    QTimer::singleShot(120, this, [this, guard = QPointer<MonasteryFrame>(this)]() {
+        if (!guard)
+            return;
+        bool allOk = true;
+        auto check = [&](const char *name, bool cond) {
+            listenLog(name, cond ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+            if (!cond)
+                allOk = false;
+        };
+
+        // 1. Clean initial state & no dirty asterisk
+        check("selftest_clean_initial", !documentIsDirtyFast() && !windowTitle().endsWith(QLatin1String(" *")));
+
+        // 2. Never-clobber guard on empty / whitespace / severe truncation
+        check("selftest_clobber_empty", wouldClobberManuscript(QStringLiteral("<p></p>")));
+        check("selftest_clobber_nbsp", wouldClobberManuscript(QStringLiteral("<p>&nbsp;  &#160;</p>")));
+        const QString bigDoc = QStringLiteral("<p>") + QString(400, QLatin1Char('A')) + QStringLiteral("</p>");
+        m_editor->setHtml(bigDoc);
+        m_editor->markClean();
+        check("selftest_clobber_trunc", wouldClobberManuscript(QStringLiteral("<p>tiny</p>")));
+
+        // 3. Test live editing, bold, list, checklist, dirty flag, undo, and markClean inside Chromium
+        const QString js = QStringLiteral(
+            "(function(){"
+            "  const ed = document.getElementById('editor');"
+            "  if (!ed) return { ok: false };"
+            "  setContent('<p>Alpha Beta Gamma</p>');"
+            "  const cleanAfterLoad = !window.monasteryDirty;"
+            "  ed.focus();"
+            "  const p = ed.querySelector('p');"
+            "  const r = document.createRange();"
+            "  r.selectNodeContents(p);"
+            "  const s = window.getSelection();"
+            "  s.removeAllRanges(); s.addRange(r);"
+            "  execCommand('bold');"
+            "  const dirtyAfterBold = !!window.monasteryDirty;"
+            "  const hasBold = /<(b|strong)\\b/i.test(ed.innerHTML);"
+            "  execCommand('undo');"
+            "  const undoneBold = !/<(b|strong)\\b/i.test(ed.innerHTML);"
+            "  r.selectNodeContents(ed.querySelector('p') || ed);"
+            "  r.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(r);"
+            "  execCommand('insertText', ' Delta');"
+            "  const hasDelta = ed.innerText.indexOf('Delta') >= 0;"
+            "  execCommand('undo');"
+            "  const undoneDelta = ed.innerText.indexOf('Delta') < 0;"
+            "  execCommand('insertUnorderedList');"
+            "  const hasList = !!ed.querySelector('ul');"
+            "  execCommand('undo');"
+            "  const undoneList = !ed.querySelector('ul');"
+            "  insertChecklist();"
+            "  const hasChecklist = !!ed.querySelector('ul.checklist li.task input[type=checkbox]');"
+            "  execCommand('undo');"
+            "  const undoneChecklist = !ed.querySelector('ul.checklist');"
+            "  setContent('<p>Foo bar foo <strong>FOO</strong></p>');"
+            "  const f1 = findAndSelect('foo', false, false);"
+            "  const r1 = replaceCurrent('foo', 'baz', false);"
+            "  const afterR1 = ed.innerText;"
+            "  execCommand('undo');"
+            "  const undoR1 = ed.innerText.indexOf('baz') < 0;"
+            "  const ra = replaceAllText('foo', 'qux', false);"
+            "  const afterRA = ed.innerText;"
+            "  const keepStrong = !!ed.querySelector('strong');"
+            "  execCommand('undo');"
+            "  const undoRA = ed.innerText.indexOf('qux') < 0 && ed.innerText.indexOf('Foo') >= 0;"
+            "  setContent('<h1>Chapter foo Title</h1><p>First paragraph with foo inside.</p>"
+            "<table><tbody><tr><th>Header foo</th><th>Value</th></tr><tr><td>Cell foo one</td><td>Cell two</td></tr></tbody></table>"
+            "<ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Task foo open</span></li>"
+            "<li class=\"task done\"><input type=\"checkbox\" checked contenteditable=\"false\"><span>Task foo done</span></li></ul>"
+            "<ul><li>Outer foo item<ul><li>Nested foo subitem</li></ul></li></ul>');"
+            "  const topTagsBefore = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const origText = ed.innerText;"
+            "  const raStruct = replaceAllText('foo', 'bar', false);"
+            "  const topTagsAfter = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const structReplacedAll = (raStruct.replaced === 8) && (ed.innerText.indexOf('foo') < 0) && (ed.innerText.indexOf('bar') >= 0);"
+            "  const nestedListIntact = !!ed.querySelector('ul li ul li');"
+            "  const tableIntact = ed.querySelectorAll('table tr').length === 2;"
+            "  const checklistIntact = ed.querySelectorAll('ul.checklist li.task input[type=checkbox]').length === 2;"
+            "  execCommand('undo');"
+            "  const topTagsUndo = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const undoStructOneStep = (ed.innerText === origText) && (topTagsUndo === topTagsBefore);"
+            "  const mkMany = function(n) { const arr = []; for (let i = 0; i < n; i++) arr.push('<p>item foo ' + i + '</p>'); return arr.join(''); };"
+            "  setContent(mkMany(1500));"
+            "  const ra1500 = replaceAllText('foo', 'bar', false);"
+            "  const ra1500ReplacedAll = (ra1500.replaced === 1500) && (ed.textContent.indexOf('foo') < 0);"
+            "  execCommand('undo');"
+            "  const ra1500UndoneAll = (ed.textContent.indexOf('bar') < 0) && (ed.textContent.indexOf('foo') >= 0);"
+            "  setContent(mkMany(2500));"
+            "  const t2500Start = performance.now();"
+            "  const ra2500 = replaceAllText('foo', 'baz', false);"
+            "  const ra2500Ms = performance.now() - t2500Start;"
+            "  const ra2500ReplacedAll = (ra2500.replaced === 2500) && (ed.textContent.indexOf('foo') < 0);"
+            "  execCommand('undo');"
+            "  const ra2500UndoneAll = (ed.textContent.indexOf('baz') < 0) && (ed.textContent.indexOf('foo') >= 0);"
+            "  setContent('<p>one foo two foo three foo</p>');"
+            "  const raLater = replaceAllText('foo', 'zap', false);"
+            "  const pLater = ed.querySelector('p');"
+            "  const rLater = document.createRange(); rLater.selectNodeContents(pLater); rLater.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(rLater);"
+            "  execCommand('insertText', ' TAIL');"
+            "  execCommand('undo');"
+            "  const afterUndoTail = (ed.textContent.indexOf('TAIL') < 0) && (ed.textContent.indexOf('zap') >= 0);"
+            "  execCommand('undo');"
+            "  const afterUndoGroupPostEdit = (ed.textContent.indexOf('zap') < 0) && (ed.textContent.indexOf('foo') >= 0);"
+            "  setContent('<p>First foo</p><p>Second foo here</p>');"
+            "  const p2Text = ed.children[1].firstChild;"
+            "  const caretR = document.createRange(); caretR.setStart(p2Text, 5); caretR.collapse(true);"
+            "  s.removeAllRanges(); s.addRange(caretR);"
+            "  replaceAllText('foo', 'bar', false);"
+            "  execCommand('undo');"
+            "  const sAfterUndo = window.getSelection();"
+            "  const rAfterUndo = (sAfterUndo && sAfterUndo.rangeCount > 0) ? sAfterUndo.getRangeAt(0) : null;"
+            "  const caretRestoredUndo = !!(rAfterUndo && rAfterUndo.startContainer === ed.children[1].firstChild && rAfterUndo.startOffset === 5);"
+            "  execCommand('redo');"
+            "  const sAfterRedo = window.getSelection();"
+            "  const rAfterRedo = (sAfterRedo && sAfterRedo.rangeCount > 0) ? sAfterRedo.getRangeAt(0) : null;"
+            "  const caretRestoredRedo = !!(rAfterRedo && ed.children[1].contains(rAfterRedo.startContainer) && rAfterRedo.startOffset === 5);"
+            "  setContent('<p>foo </p>');"
+            "  const pPre = ed.querySelector('p');"
+            "  const rPre = document.createRange(); rPre.selectNodeContents(pPre); rPre.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(rPre);"
+            "  execCommand('insertText', 'AA');"
+            "  replaceAllText('foo', 'bar', false);"
+            "  execCommand('undo');"
+            "  const preUndo1 = ed.textContent.indexOf('foo') >= 0 && ed.textContent.indexOf('AA') >= 0;"
+            "  execCommand('undo');"
+            "  const preUndo2 = ed.textContent.indexOf('foo') >= 0 && ed.textContent.indexOf('AA') < 0;"
+            "  setContent('<p>foo </p>');"
+            "  replaceAllText('foo', 'bar', false);"
+            "  const pPost = ed.querySelector('p');"
+            "  const rPost = document.createRange(); rPost.selectNodeContents(pPost); rPost.collapse(false);"
+            "  s.removeAllRanges(); s.addRange(rPost);"
+            "  execCommand('insertText', 'BB');"
+            "  execCommand('undo');"
+            "  execCommand('undo');"
+            "  const postAtOrig = ed.textContent.indexOf('foo') >= 0 && ed.textContent.indexOf('BB') < 0;"
+            "  execCommand('redo');"
+            "  execCommand('redo');"
+            "  const postRedoBoth = ed.textContent.indexOf('bar') >= 0 && ed.textContent.indexOf('BB') >= 0;"
+            "  setContent('<p>foo</p><ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Task</span></li></ul>');"
+            "  replaceAllText('foo', 'bar', false);"
+            "  const cbox = ed.querySelector('input[type=checkbox]');"
+            "  cbox.click();"
+            "  const chkNativeZero = (getUndoHistoryStats().undoDepth === 1);"
+            "  execCommand('undo');"
+            "  const chkUndoClean = ed.querySelector('p').textContent === 'foo';"
+            "  const bigChunk = '<p>' + 'alpha '.repeat(50000) + 'TOKEN_A</p>';"
+            "  setContent(bigChunk);"
+            "  for (let bi = 0; bi < 35; bi++) {"
+            "    if (bi % 2 === 0) replaceAllText('TOKEN_A', 'TOKEN_B', true);"
+            "    else replaceAllText('TOKEN_B', 'TOKEN_A', true);"
+            "  }"
+            "  const memStats = (typeof getUndoHistoryStats === 'function') ? getUndoHistoryStats() : null;"
+            "  execCommand('undo');"
+            "  const memUndoWorks = ed.textContent.indexOf('TOKEN_A') >= 0;"
+            "  setContent('<p>hello <b>world</b> again</p>');"
+            "  const crossFind = findAndSelect('hello world', false, false);"
+            "  const crossRep = replaceCurrent('hello world', 'greetings', false);"
+            "  const crossAfter = ed.innerText;"
+            "  execCommand('undo');"
+            "  const crossUndo = ed.innerText.indexOf('hello world') >= 0;"
+            "  setContent('<p>alpha</p><p>beta</p>');"
+            "  const crossParaFind = findAndSelect('alpha beta', false, false);"
+            "  setContent('<p>foo\\u00a0bar and foo\\u00a0 bar</p>');"
+            "  const nbspSingleFind = findAndSelect('foo bar', false, false);"
+            "  const nbspDoubleFind = findAndSelect('foo  bar', false, false);"
+            "  setContent('<p>one two</p><p>three four</p><p>five</p>');"
+            "  const ws1RA = replaceAllText(' ', '_', false);"
+            "  const ws1Tags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const ws1Texts = Array.from(ed.children).map(function(el){ return el.textContent; }).join('|');"
+            "  setContent('<p>one two</p><p>three four</p><p>five</p>');"
+            "  const ws1RC1 = replaceCurrent(' ', '_', false);"
+            "  const ws1RC2 = replaceCurrent(' ', '_', false);"
+            "  const ws1RC3 = replaceCurrent(' ', '_', false);"
+            "  const ws1RCTexts = Array.from(ed.children).map(function(el){ return el.textContent; }).join('|');"
+            "  setContent('<p>a  b</p><p>c </p><p> d</p><p>e\\u00a0 f</p>');"
+            "  const ws2RA = replaceAllText('  ', '_', false);"
+            "  const ws2Tags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const ws2Texts = Array.from(ed.children).map(function(el){ return el.textContent; }).join('|');"
+            "  setContent('<p>the</p><p>the cat</p><table><tbody><tr><td>the</td><td>the dog</td></tr></tbody></table>');"
+            "  const wsTheRA = replaceAllText('the ', 'a ', false);"
+            "  const wsTheTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const wsTheTexts = [ed.children[0].textContent, ed.children[1].textContent,"
+            "                      ed.querySelectorAll('td')[0].textContent, ed.querySelectorAll('td')[1].textContent].join('|');"
+            "  setContent('<p>\\u0130foo and \\u0130FOO</p>');"
+            "  const dottedFind = findAndSelect('foo', false, false);"
+            "  const dottedRA = replaceAllText('foo', 'bar', false);"
+            "  const dottedAfter = ed.innerText.trim();"
+            "  execCommand('undo');"
+            "  const dottedUndo = ed.innerText.trim();"
+            "  setContent('<p>Table test</p>');"
+            "  insertTable(3, 2, true);"
+            "  const tbl = ed.querySelector('table');"
+            "  const tRows0 = tbl ? tbl.rows.length : 0;"
+            "  const tCols0 = (tbl && tbl.rows[0]) ? tbl.rows[0].cells.length : 0;"
+            "  const tHasTh = !!(tbl && tbl.querySelector('th'));"
+            "  let tRows1 = 0, tCols1 = 0, tRows2 = 0, tCols2 = 0, tDeleted = false;"
+            "  if (tbl && tbl.rows[1] && tbl.rows[1].cells[0]) {"
+            "    _focusCell(tbl.rows[1].cells[0]);"
+            "    tableOp('addRowBelow');"
+            "    let curT = ed.querySelector('table');"
+            "    tRows1 = curT ? curT.rows.length : 0;"
+            "    tableOp('addColRight');"
+            "    curT = ed.querySelector('table');"
+            "    tCols1 = (curT && curT.rows[1]) ? curT.rows[1].cells.length : 0;"
+            "    tableOp('deleteRow');"
+            "    curT = ed.querySelector('table');"
+            "    tRows2 = curT ? curT.rows.length : 0;"
+            "    if (curT && curT.rows[1] && curT.rows[1].cells[0]) _focusCell(curT.rows[1].cells[0]);"
+            "    tableOp('deleteCol');"
+            "    curT = ed.querySelector('table');"
+            "    tCols2 = (curT && curT.rows[1]) ? curT.rows[1].cells.length : 0;"
+            "    tableOp('deleteTable');"
+            "    tDeleted = !ed.querySelector('table');"
+            "  }"
+            "  setContent('<p>UndoTable</p><table><tbody><tr><th colspan=\"2\">Merged</th><th>C</th></tr><tr><td>A1</td></tr><tr><td>A2</td><td>B2</td><td>C2</td></tr></tbody></table><p>End</p>');"
+            "  const gTbl = ed.querySelector('table');"
+            "  let tUndoRow = false, tUndoDelTable = false, tGridColspan = false, tGridUndo = false;"
+            "  if (gTbl) {"
+            "    _focusCell(gTbl.rows[2].cells[1]);"
+            "    tableOp('addRowBelow');"
+            "    const afterAddRow = ed.querySelector('table') ? ed.querySelector('table').rows.length : 0;"
+            "    execCommand('undo');"
+            "    tUndoRow = (afterAddRow === 4) && (ed.querySelector('table') && ed.querySelector('table').rows.length === 3);"
+            "    const t2 = ed.querySelector('table');"
+            "    if (t2 && t2.rows[2] && t2.rows[2].cells[1]) {"
+            "      _focusCell(t2.rows[2].cells[1]);"
+            "      tableOp('deleteCol');"
+            "      const tDel = ed.querySelector('table');"
+            "      const mergedSpan = (tDel && tDel.rows[0] && tDel.rows[0].cells[0]) ? tDel.rows[0].cells[0].colSpan : -1;"
+            "      const raggedKept = (tDel && tDel.rows[1] && tDel.rows[1].cells.length === 1 && tDel.rows[1].cells[0].textContent.trim() === 'A1');"
+            "      const row2Cells = (tDel && tDel.rows[2]) ? Array.from(tDel.rows[2].cells).map(function(c){ return c.textContent.trim(); }).join(',') : '';"
+            "      tGridColspan = (mergedSpan === 1) && raggedKept && (row2Cells === 'A2,C2');"
+            "      execCommand('undo');"
+            "      const tRest = ed.querySelector('table');"
+            "      tGridUndo = !!(tRest && tRest.rows[0].cells[0].colSpan === 2 && tRest.rows[2].cells.length === 3);"
+            "      if (tRest && tRest.rows[2] && tRest.rows[2].cells[0]) {"
+            "        _focusCell(tRest.rows[2].cells[0]);"
+            "        tableOp('deleteTable');"
+            "        const gone = !ed.querySelector('table');"
+            "        execCommand('undo');"
+            "        tUndoDelTable = gone && !!ed.querySelector('table');"
+            "      }"
+            "    }"
+            "  }"
+            "  setContent('<table style=\"border: 2px solid rgb(128, 0, 0); width: 80%;\"><tbody><tr>"
+            "<td><ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Cell task</span></li></ul></td>"
+            "<td>Right</td></tr></tbody></table>');"
+            "  const stTbl = ed.querySelector('table');"
+            "  let tKeepStyleSpan = false, tDelNoBareBr = false, tDelUndoStyleSpan = false;"
+            "  if (stTbl && stTbl.rows[0] && stTbl.rows[0].cells[1]) {"
+            "    _focusCell(stTbl.rows[0].cells[1]);"
+            "    tableOp('addRowBelow');"
+            "    const stAfter = ed.querySelector('table');"
+            "    const hasStyle = !!(stAfter && (stAfter.getAttribute('style') || '').indexOf('80%') >= 0);"
+            "    const hasCellSpan = !!(stAfter && stAfter.querySelector('li.task span') && stAfter.querySelector('li.task span').textContent === 'Cell task');"
+            "    tKeepStyleSpan = hasStyle && hasCellSpan;"
+            "    if (stAfter && stAfter.rows[0] && stAfter.rows[0].cells[1]) {"
+            "      _focusCell(stAfter.rows[0].cells[1]);"
+            "      tableOp('deleteTable');"
+            "      const hasBareBr = Array.from(ed.childNodes).some(function(n){ return n.nodeType === 1 && n.tagName === 'BR'; });"
+            "      tDelNoBareBr = !ed.querySelector('table') && !hasBareBr && !!ed.querySelector('p');"
+            "      execCommand('undo');"
+            "      const stRest = ed.querySelector('table');"
+            "      tDelUndoStyleSpan = !!(stRest && (stRest.getAttribute('style') || '').indexOf('80%') >= 0 && stRest.querySelector('li.task span'));"
+            "    }"
+            "  }"
+            "  setContent('<p>Heading Sample Words</p>');"
+            "  const wcBefore = getWordCount();"
+            "  const hp = ed.querySelector('p');"
+            "  const hr = document.createRange(); hr.selectNodeContents(hp); hr.collapse(true);"
+            "  const hs = window.getSelection(); hs.removeAllRanges(); hs.addRange(hr);"
+            "  applyBlockStyle('h1');"
+            "  const styleH1 = !!ed.querySelector('h1') && getSelectionBlockTag() === 'h1' && getWordCount() === wcBefore;"
+            "  applyBlockStyle('h2');"
+            "  const styleH2 = !!ed.querySelector('h2') && getSelectionBlockTag() === 'h2' && getWordCount() === wcBefore;"
+            "  applyBlockStyle('h3');"
+            "  const styleH3 = !!ed.querySelector('h3') && getSelectionBlockTag() === 'h3' && getWordCount() === wcBefore;"
+            "  applyBlockStyle('p');"
+            "  const styleP = !!ed.querySelector('p') && getSelectionBlockTag() === 'p' && getWordCount() === wcBefore;"
+            "  setContent('<ul><li>Item one</li><li>Item two</li></ul>');"
+            "  const li1 = ed.querySelector('li');"
+            "  const lr = document.createRange(); lr.selectNodeContents(li1); lr.collapse(true);"
+            "  const ls = window.getSelection(); ls.removeAllRanges(); ls.addRange(lr);"
+            "  const liStyleRes = applyBlockStyle('h1');"
+            "  const liNoHeading = !liStyleRes && !ed.querySelector('h1') && ed.querySelectorAll('ul').length === 1 && ed.querySelectorAll('li').length === 2;"
+            "  setContent('<ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Task A</span></li></ul>');"
+            "  const tsp = ed.querySelector('li.task span');"
+            "  const cr = document.createRange(); cr.selectNodeContents(tsp); cr.collapse(true);"
+            "  ls.removeAllRanges(); ls.addRange(cr);"
+            "  const chkStyleRes = applyBlockStyle('h2');"
+            "  const chkNoHeading = !chkStyleRes && !ed.querySelector('h2') && ed.querySelectorAll('ul.checklist li.task input[type=checkbox]').length === 1;"
+            "  setContent('<p>Intro</p><ul><li>Bullet</li></ul><table><tbody><tr><td>Cell</td></tr></tbody></table><p>Outro</p>');"
+            "  const saRange = document.createRange(); saRange.selectNodeContents(ed);"
+            "  ls.removeAllRanges(); ls.addRange(saRange);"
+            "  const saApplied = applyBlockStyle('h1');"
+            "  const saTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const saNoNestedList = !ed.querySelector('h1 ul') && !ed.querySelector('h1 table');"
+            "  execCommand('undo');"
+            "  const saUndoTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  setContent('<p>First</p><p>Second</p><p>Third</p>');"
+            "  const p3Range = document.createRange(); p3Range.selectNodeContents(ed);"
+            "  ls.removeAllRanges(); ls.addRange(p3Range);"
+            "  const p3Applied = applyBlockStyle('h2');"
+            "  const p3Tags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const p3NoBr = !ed.querySelector('h2 br');"
+            "  execCommand('undo');"
+            "  const p3UndoTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  setContent('<p>Input event probe</p>');"
+            "  const cleanBeforeInput = !window.monasteryDirty;"
+            "  const revBeforeInput = window._monasteryRev || 0;"
+            "  ed.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true }));"
+            "  const cleanAfterArrow = !window.monasteryDirty && (window._monasteryRev || 0) === revBeforeInput;"
+            "  ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));"
+            "  const dirtyAfterInputEvent = !!window.monasteryDirty && (window._monasteryRev || 0) > revBeforeInput;"
+            "  return { ok: true, cleanAfterLoad: cleanAfterLoad, dirtyAfterBold: dirtyAfterBold,"
+            "           cleanBeforeInput: cleanBeforeInput, cleanAfterArrow: cleanAfterArrow, dirtyAfterInputEvent: dirtyAfterInputEvent,"
+            "           hasBold: hasBold, undoneBold: undoneBold, hasDelta: hasDelta, undoneDelta: undoneDelta,"
+            "           hasList: hasList, undoneList: undoneList, hasChecklist: hasChecklist, undoneChecklist: undoneChecklist,"
+            "           findCount: f1.total, r1Replaced: r1.replaced, afterR1HasBaz: afterR1.indexOf('baz') >= 0,"
+            "           undoR1: undoR1, raCount: ra.replaced, afterRAHasQux: afterRA.indexOf('qux') >= 0,"
+            "           keepStrong: keepStrong, undoRA: undoRA,"
+            "           topTagsBefore: topTagsBefore, topTagsAfter: topTagsAfter,"
+            "           structReplacedAll: structReplacedAll, nestedListIntact: nestedListIntact,"
+            "           tableIntact: tableIntact, checklistIntact: checklistIntact, undoStructOneStep: undoStructOneStep,"
+            "           ra1500ReplacedAll: ra1500ReplacedAll, ra1500UndoneAll: ra1500UndoneAll,"
+            "           ra2500ReplacedAll: ra2500ReplacedAll, ra2500UndoneAll: ra2500UndoneAll, ra2500Ms: ra2500Ms,"
+            "           afterUndoTail: afterUndoTail, afterUndoGroupPostEdit: afterUndoGroupPostEdit,"
+            "           caretRestoredUndo: caretRestoredUndo, caretRestoredRedo: caretRestoredRedo,"
+            "           preUndo1: preUndo1, preUndo2: preUndo2, postAtOrig: postAtOrig, postRedoBoth: postRedoBoth,"
+            "           chkNativeZero: chkNativeZero, chkUndoClean: chkUndoClean,"
+            "           memDedup: !!(memStats && memStats.deduplicated),"
+            "           memBytes: memStats ? memStats.totalBytes : 999999999,"
+            "           memMaxBytes: memStats ? memStats.maxBytes : 0,"
+            "           memUndoDepth: memStats ? memStats.undoDepth : 0,"
+            "           memUndoWorks: memUndoWorks,"
+            "           crossFindTotal: crossFind.total, crossRepCount: crossRep.replaced,"
+            "           crossAfterHasGreetings: crossAfter.indexOf('greetings') >= 0, crossUndo: crossUndo,"
+            "           crossParaTotal: crossParaFind.total,"
+            "           nbspSingleTotal: nbspSingleFind.total, nbspDoubleTotal: nbspDoubleFind.total,"
+            "           ws1Replaced: ws1RA.replaced, ws1Tags: ws1Tags, ws1Texts: ws1Texts,"
+            "           ws1RC3Rep: ws1RC3.replaced, ws1RCTexts: ws1RCTexts,"
+            "           ws2Replaced: ws2RA.replaced, ws2Tags: ws2Tags, ws2Texts: ws2Texts,"
+            "           wsTheReplaced: wsTheRA.replaced, wsTheTags: wsTheTags, wsTheTexts: wsTheTexts,"
+            "           dottedFindTotal: dottedFind.total, dottedRACount: dottedRA.replaced,"
+            "           dottedAfter: dottedAfter, dottedUndo: dottedUndo,"
+            "           tRows0: tRows0, tCols0: tCols0, tHasTh: tHasTh, tRows1: tRows1, tCols1: tCols1,"
+            "           tRows2: tRows2, tCols2: tCols2, tDeleted: tDeleted,"
+            "           tUndoRow: tUndoRow, tUndoDelTable: tUndoDelTable, tGridColspan: tGridColspan, tGridUndo: tGridUndo,"
+            "           tKeepStyleSpan: tKeepStyleSpan, tDelNoBareBr: tDelNoBareBr, tDelUndoStyleSpan: tDelUndoStyleSpan,"
+            "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP,"
+            "           liNoHeading: liNoHeading, chkNoHeading: chkNoHeading,"
+            "           saApplied: saApplied, saTags: saTags, saNoNestedList: saNoNestedList, saUndoTags: saUndoTags,"
+            "           p3Applied: p3Applied, p3Tags: p3Tags, p3NoBr: p3NoBr, p3UndoTags: p3UndoTags };"
+            "})()"
+        );
+        m_editor->webView()->page()->runJavaScript(
+            js,
+            [guard, allOk](const QVariant &v) {
+                if (!guard)
+                    return;
+                bool ok = allOk;
+                auto chk = [&](const char *name, bool cond) {
+                    listenLog(name, cond ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+                    if (!cond)
+                        ok = false;
+                };
+                const QVariantMap m = v.toMap();
+                chk("selftest_js_ok", m.value(QStringLiteral("ok")).toBool());
+                chk("selftest_clean_after_load", m.value(QStringLiteral("cleanAfterLoad")).toBool());
+                chk("selftest_dirty_after_bold", m.value(QStringLiteral("dirtyAfterBold")).toBool());
+                chk("selftest_bold_applied", m.value(QStringLiteral("hasBold")).toBool());
+                chk("selftest_undo_bold", m.value(QStringLiteral("undoneBold")).toBool());
+                chk("selftest_text_inserted", m.value(QStringLiteral("hasDelta")).toBool());
+                chk("selftest_undo_text", m.value(QStringLiteral("undoneDelta")).toBool());
+                chk("selftest_list_applied", m.value(QStringLiteral("hasList")).toBool());
+                chk("selftest_undo_list", m.value(QStringLiteral("undoneList")).toBool());
+                chk("selftest_checklist_applied", m.value(QStringLiteral("hasChecklist")).toBool());
+                chk("selftest_undo_checklist", m.value(QStringLiteral("undoneChecklist")).toBool());
+                chk("selftest_find_count", m.value(QStringLiteral("findCount")).toInt() == 3);
+                chk("selftest_replace_one", m.value(QStringLiteral("r1Replaced")).toInt() == 1
+                                            && m.value(QStringLiteral("afterR1HasBaz")).toBool());
+                chk("selftest_undo_replace_one", m.value(QStringLiteral("undoR1")).toBool());
+                chk("selftest_replace_all", m.value(QStringLiteral("raCount")).toInt() == 3
+                                            && m.value(QStringLiteral("afterRAHasQux")).toBool()
+                                            && m.value(QStringLiteral("keepStrong")).toBool());
+                chk("selftest_undo_replace_all", m.value(QStringLiteral("undoRA")).toBool());
+                chk("selftest_replace_all_struct_tags",
+                    m.value(QStringLiteral("topTagsBefore")).toString() == m.value(QStringLiteral("topTagsAfter")).toString()
+                    && m.value(QStringLiteral("topTagsBefore")).toString() == QStringLiteral("H1,P,TABLE,UL,UL"));
+                chk("selftest_replace_all_struct_content",
+                    m.value(QStringLiteral("structReplacedAll")).toBool()
+                    && m.value(QStringLiteral("nestedListIntact")).toBool()
+                    && m.value(QStringLiteral("tableIntact")).toBool()
+                    && m.value(QStringLiteral("checklistIntact")).toBool());
+                chk("selftest_replace_all_struct_undo_one",
+                    m.value(QStringLiteral("undoStructOneStep")).toBool());
+                chk("selftest_replace_all_1500_undo",
+                    m.value(QStringLiteral("ra1500ReplacedAll")).toBool()
+                    && m.value(QStringLiteral("ra1500UndoneAll")).toBool());
+                chk("selftest_replace_all_2500_undo_fast",
+                    m.value(QStringLiteral("ra2500ReplacedAll")).toBool()
+                    && m.value(QStringLiteral("ra2500UndoneAll")).toBool()
+                    && m.value(QStringLiteral("ra2500Ms")).toDouble() < 500.0);
+                chk("selftest_replace_all_undo_after_later_edit",
+                    m.value(QStringLiteral("afterUndoTail")).toBool()
+                    && m.value(QStringLiteral("afterUndoGroupPostEdit")).toBool());
+                chk("selftest_snapshot_undo_preserves_caret",
+                    m.value(QStringLiteral("caretRestoredUndo")).toBool()
+                    && m.value(QStringLiteral("caretRestoredRedo")).toBool());
+                chk("selftest_undo_coherent_before_replace_all",
+                    m.value(QStringLiteral("preUndo1")).toBool()
+                    && m.value(QStringLiteral("preUndo2")).toBool());
+                chk("selftest_undo_redo_coherent_after_replace_all",
+                    m.value(QStringLiteral("postAtOrig")).toBool()
+                    && m.value(QStringLiteral("postRedoBoth")).toBool());
+                chk("selftest_checkbox_click_no_corrupt_undo",
+                    m.value(QStringLiteral("chkNativeZero")).toBool()
+                    && m.value(QStringLiteral("chkUndoClean")).toBool());
+                chk("selftest_undo_memory_dedup_and_cap",
+                    m.value(QStringLiteral("memDedup")).toBool()
+                    && m.value(QStringLiteral("memMaxBytes")).toLongLong() > 0
+                    && m.value(QStringLiteral("memBytes")).toLongLong() <= m.value(QStringLiteral("memMaxBytes")).toLongLong()
+                    && m.value(QStringLiteral("memUndoDepth")).toInt() >= 1
+                    && m.value(QStringLiteral("memUndoWorks")).toBool());
+                {
+                    bool ctxOk = (guard->m_editor->webView()->contextMenuPolicy() == Qt::CustomContextMenu);
+                    std::unique_ptr<QMenu> ctxMenu(guard->m_editor->createEditorContextMenu());
+                    if (ctxOk && ctxMenu) {
+                        QAction *rawUndo = guard->m_editor->webView()->pageAction(QWebEnginePage::Undo);
+                        QAction *rawRedo = guard->m_editor->webView()->pageAction(QWebEnginePage::Redo);
+                        bool hasCustomUndo = false, hasCustomRedo = false, hasRaw = false;
+                        for (QAction *a : ctxMenu->actions()) {
+                            if ((rawUndo && a == rawUndo) || (rawRedo && a == rawRedo))
+                                hasRaw = true;
+                            if (a->objectName() == QLatin1String("monasteryContextUndo"))
+                                hasCustomUndo = true;
+                            if (a->objectName() == QLatin1String("monasteryContextRedo"))
+                                hasCustomRedo = true;
+                        }
+                        ctxOk = hasCustomUndo && hasCustomRedo && !hasRaw;
+                    } else {
+                        ctxOk = false;
+                    }
+                    chk("selftest_context_menu_undo_redo", ctxOk);
+                }
+                chk("selftest_find_cross_node",
+                    m.value(QStringLiteral("crossFindTotal")).toInt() == 1
+                    && m.value(QStringLiteral("crossRepCount")).toInt() == 1
+                    && m.value(QStringLiteral("crossAfterHasGreetings")).toBool()
+                    && m.value(QStringLiteral("crossUndo")).toBool());
+                chk("selftest_find_cross_para",
+                    m.value(QStringLiteral("crossParaTotal")).toInt() == 1);
+                chk("selftest_find_nbsp",
+                    m.value(QStringLiteral("nbspSingleTotal")).toInt() == 2
+                    && m.value(QStringLiteral("nbspDoubleTotal")).toInt() == 1);
+                chk("selftest_replace_ws_single_space",
+                    m.value(QStringLiteral("ws1Replaced")).toInt() == 2
+                    && m.value(QStringLiteral("ws1Tags")).toString() == QStringLiteral("P,P,P")
+                    && m.value(QStringLiteral("ws1Texts")).toString() == QStringLiteral("one_two|three_four|five")
+                    && m.value(QStringLiteral("ws1RC3Rep")).toInt() == 0
+                    && m.value(QStringLiteral("ws1RCTexts")).toString() == QStringLiteral("one_two|three_four|five"));
+                chk("selftest_replace_ws_double_space",
+                    m.value(QStringLiteral("ws2Replaced")).toInt() == 2
+                    && m.value(QStringLiteral("ws2Tags")).toString() == QStringLiteral("P,P,P,P")
+                    && m.value(QStringLiteral("ws2Texts")).toString() == QStringLiteral("a_b|c | d|e_f"));
+                chk("selftest_replace_ws_trailing_space_blocks_tables",
+                    m.value(QStringLiteral("wsTheReplaced")).toInt() == 2
+                    && m.value(QStringLiteral("wsTheTags")).toString() == QStringLiteral("P,P,TABLE")
+                    && m.value(QStringLiteral("wsTheTexts")).toString() == QStringLiteral("the|a cat|the|a dog"));
+                chk("selftest_find_unicode_dotted_i",
+                    m.value(QStringLiteral("dottedFindTotal")).toInt() == 2
+                    && m.value(QStringLiteral("dottedRACount")).toInt() == 2
+                    && m.value(QStringLiteral("dottedAfter")).toString() == QString::fromUtf8("\xC4\xB0" "bar and " "\xC4\xB0" "bar")
+                    && m.value(QStringLiteral("dottedUndo")).toString() == QString::fromUtf8("\xC4\xB0" "foo and " "\xC4\xB0" "FOO"));
+                chk("selftest_table_insert", m.value(QStringLiteral("tRows0")).toInt() == 3
+                                             && m.value(QStringLiteral("tCols0")).toInt() == 2
+                                             && m.value(QStringLiteral("tHasTh")).toBool());
+                chk("selftest_table_add_ops", m.value(QStringLiteral("tRows1")).toInt() == 4
+                                              && m.value(QStringLiteral("tCols1")).toInt() == 3);
+                chk("selftest_table_del_ops", m.value(QStringLiteral("tRows2")).toInt() == 3
+                                              && m.value(QStringLiteral("tCols2")).toInt() == 2
+                                              && m.value(QStringLiteral("tDeleted")).toBool());
+                chk("selftest_table_undo_ops", m.value(QStringLiteral("tUndoRow")).toBool()
+                                               && m.value(QStringLiteral("tUndoDelTable")).toBool());
+                chk("selftest_table_grid_colspan", m.value(QStringLiteral("tGridColspan")).toBool()
+                                                   && m.value(QStringLiteral("tGridUndo")).toBool());
+                chk("selftest_table_preserve_span_style_no_br",
+                    m.value(QStringLiteral("tKeepStyleSpan")).toBool()
+                    && m.value(QStringLiteral("tDelNoBareBr")).toBool()
+                    && m.value(QStringLiteral("tDelUndoStyleSpan")).toBool());
+                chk("selftest_styles_h1_h3_p", m.value(QStringLiteral("styleH1")).toBool()
+                                               && m.value(QStringLiteral("styleH2")).toBool()
+                                               && m.value(QStringLiteral("styleH3")).toBool()
+                                               && m.value(QStringLiteral("styleP")).toBool());
+                chk("selftest_styles_noop_in_lists", m.value(QStringLiteral("liNoHeading")).toBool()
+                                                     && m.value(QStringLiteral("chkNoHeading")).toBool());
+                chk("selftest_styles_select_all_skips_list_table",
+                    m.value(QStringLiteral("saApplied")).toBool()
+                    && m.value(QStringLiteral("saTags")).toString() == QStringLiteral("H1,UL,TABLE,H1")
+                    && m.value(QStringLiteral("saNoNestedList")).toBool()
+                    && m.value(QStringLiteral("saUndoTags")).toString() == QStringLiteral("P,UL,TABLE,P"));
+                chk("selftest_styles_three_paragraphs_no_merge",
+                    m.value(QStringLiteral("p3Applied")).toBool()
+                    && m.value(QStringLiteral("p3Tags")).toString() == QStringLiteral("H2,H2,H2")
+                    && m.value(QStringLiteral("p3NoBr")).toBool()
+                    && m.value(QStringLiteral("p3UndoTags")).toString() == QStringLiteral("P,P,P"));
+                chk("selftest_input_event_dirty", m.value(QStringLiteral("cleanBeforeInput")).toBool()
+                                                  && m.value(QStringLiteral("cleanAfterArrow")).toBool()
+                                                  && m.value(QStringLiteral("dirtyAfterInputEvent")).toBool());
+
+                // Verify markDirty -> title '*', then markClean -> no '*'
+                guard->m_editor->markDirty();
+                guard->updateTitleBar();
+                chk("selftest_title_dirty_star", guard->windowTitle().endsWith(QLatin1String(" *")));
+                guard->m_editor->markClean();
+                guard->updateTitleBar();
+                chk("selftest_title_clean_no_star", !guard->windowTitle().endsWith(QLatin1String(" *")));
+
+                // Verify named document persistDocument refuses clobbering truncation without overwriting existing file
+                const QString tmpNamed = QDir::tempPath() + QStringLiteral("/monastery_noclobber_test.html");
+                const QString origBody = QStringLiteral("<p>Precious manuscript paragraph that must never be clobbered.</p>");
+                QString err;
+                const bool seeded = DocumentIo::writeFromHtml(tmpNamed, origBody, &err);
+                guard->m_currentFilePath = tmpNamed;
+                const bool refusedTrunc = !guard->persistDocument(tmpNamed, QStringLiteral("<p>tiny</p>"), false);
+                QFile rf(tmpNamed);
+                QString after;
+                if (rf.open(QIODevice::ReadOnly))
+                    after = QString::fromUtf8(rf.readAll());
+                QFile::remove(tmpNamed);
+                chk("selftest_named_no_clobber", seeded && refusedTrunc && after == origBody);
+
+                // End-to-end real InputEvent -> JS 'input' listener -> C++ pollEditorState() -> dirtyChanged -> title '*'
+                guard->m_editor->markClean();
+                guard->updateTitleBar();
+                const bool cleanBeforeRealInput = !guard->m_editor->isDirty()
+                                                  && !guard->windowTitle().endsWith(QLatin1String(" *"));
+                guard->m_editor->webView()->page()->runJavaScript(QStringLiteral(
+                    "(function(){ const ed = document.getElementById('editor');"
+                    " if (ed) ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' })); })()"));
+                QTimer::singleShot(1900, guard, [guard, ok, cleanBeforeRealInput]() {
+                    if (!guard)
+                        return;
+                    bool finalOk = ok;
+                    const bool qtDirty = cleanBeforeRealInput
+                                         && guard->m_editor->isDirty()
+                                         && guard->windowTitle().endsWith(QLatin1String(" *"));
+                    listenLog("selftest_input_event_qt_dirty", qtDirty ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+                    if (!qtDirty)
+                        finalOk = false;
+                    guard->m_listenQuitArmed = true;
+                    listenLog("health", finalOk ? QStringLiteral("ok") : QStringLiteral("fail"));
+                    QCoreApplication::exit(finalOk ? 0 : 1);
+                });
+            });
+    });
 }
 
 void MonasteryFrame::requestListenQuit()

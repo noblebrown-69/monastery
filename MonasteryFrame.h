@@ -14,6 +14,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QActionGroup>
+#include <QTemporaryDir>
+#include <memory>
 #include "Theme.h"
 
 class MonasteryEditor;
@@ -21,6 +23,7 @@ class QPlainTextEdit;
 class QStackedWidget;
 class QFontComboBox;
 class QComboBox;
+class QCheckBox;
 class QTemporaryFile;
 
 class MonasteryFrame : public QWidget {
@@ -60,18 +63,25 @@ private slots:
     void onNumberedList();
     void onFontChanged(const QString &font);
     void onSizeChanged(const QString &size);
+    void onStyleChanged(int index);
     void onSelectionFontChanged(const QString &family, int pt);
+    void onSelectionStyleChanged(const QString &blockTag);
     void onPrint();
     void onInsertPageBreak();
+    void onInsertTable();
+    void onTableOp(const QString &op);
     void updateWordCount();
     void onToggleNarrowMargins();
     void onFind();
+    void onReplace();
     void onFindNext();
     void onFindPrevious();
+    void onReplaceCurrent();
+    void onReplaceAll();
     void onToggleFocusMode();
     void maybeRestoreAutosave();
     void updateTitleBar();
-    void applyTheme(ThemeId id);
+    void applyTheme(ThemeId id, bool persist = true);
 
 
 private:
@@ -109,7 +119,10 @@ private:
     void requestListenQuit();
     void onPdfPrintingFinished(const QString &path, bool success);
     bool maybeStartListenPrint();
+    void runBenchMode();
+    void runSelfTestMode();
     bool documentIsDirty() const;
+    bool documentIsDirtyFast() const;
     void setupFindDialog();
     void runFind(bool backward);
 
@@ -119,6 +132,7 @@ private:
     QTimer *m_autoSaveTimer;
     QTimer *m_wordCountPollTimer;
     bool m_narrowMargins = false;
+    std::unique_ptr<QTemporaryDir> m_tempDocsDir;
     QString m_docsDir;
     QString m_currentFilePath;
     QRect m_normalGeometry;
@@ -130,10 +144,12 @@ private:
     QPushButton *m_closeBtn = nullptr;
     QMenuBar *m_menuBar = nullptr;
     QToolBar *m_toolBar = nullptr;
+    QComboBox *m_styleCombo = nullptr;
     QFontComboBox *m_fontCombo = nullptr;
     QComboBox *m_sizeCombo = nullptr;
     QStatusBar *m_statusBar = nullptr;
     QActionGroup *m_themeGroup = nullptr;
+    QAction *m_followBushidosAction = nullptr;
     Theme m_currentTheme;
 
     QPoint m_dragPosition;
@@ -144,6 +160,10 @@ private:
     bool m_markdownMode = false;
     bool m_listenQuitArmed = false;
     bool m_listenPrintPending = false;
+    bool m_chromeThemeApplied = false;
+    ThemeId m_appliedChromeTheme = ThemeId::Leather;
+    qint64 m_lastAutosavedRev = -1;
+    int m_lastAutosavedMdRev = -1;
     QTemporaryFile *m_printTemp = nullptr;
     QString m_pendingLpPdf;
     QString m_pendingLpPrinter;
@@ -152,6 +172,12 @@ private:
 
     QDialog *m_findDialog = nullptr;
     QLineEdit *m_findEdit = nullptr;
+    QWidget *m_replaceRow = nullptr;
+    QLineEdit *m_replaceEdit = nullptr;
+    QPushButton *m_replaceBtn = nullptr;
+    QPushButton *m_replaceAllBtn = nullptr;
+    QCheckBox *m_findCaseCheck = nullptr;
+    QLabel *m_findStatusLabel = nullptr;
 
     // Resize handling
     bool m_resizing;
@@ -179,6 +205,18 @@ private:
     QAction *m_numberAction;
     QAction *m_checklistAction;
     QAction *m_pageBreakAction;
+    QAction *m_insertTableAction;
+    QAction *m_tableAddRowAboveAction;
+    QAction *m_tableAddRowBelowAction;
+    QAction *m_tableAddColLeftAction;
+    QAction *m_tableAddColRightAction;
+    QAction *m_tableDelRowAction;
+    QAction *m_tableDelColAction;
+    QAction *m_tableDelTableAction;
+    QAction *m_styleNormalAction;
+    QAction *m_styleH1Action;
+    QAction *m_styleH2Action;
+    QAction *m_styleH3Action;
     QAction *m_undoAction;
     QAction *m_redoAction;
     QAction *m_cutAction;
@@ -186,6 +224,7 @@ private:
     QAction *m_pasteAction;
     QAction *m_narrowMarginsAction;
     QAction *m_findAction;
+    QAction *m_replaceAction;
     QAction *m_focusModeAction;
     QLabel *m_wordCountLabel;
 };
