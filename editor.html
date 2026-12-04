@@ -986,21 +986,124 @@ function _nodeInList(node, editor) {
   return false;
 }
 
+function _isAtStartOfNode(container, offset, ancestor) {
+  if (offset !== 0) return false;
+  let cur = container;
+  while (cur && cur !== ancestor) {
+    if (cur.previousSibling) return false;
+    cur = cur.parentNode;
+  }
+  return cur === ancestor;
+}
+
+function _topLevelSelectedNodes(ed, range) {
+  const out = [];
+  if (!ed || !range) return out;
+  if (range.collapsed) {
+    let n = range.startContainer;
+    if (n === ed) {
+      const ch = ed.childNodes[range.startOffset] || ed.childNodes[range.startOffset - 1];
+      if (ch) out.push(ch);
+      return out;
+    }
+    while (n && n.parentNode !== ed) n = n.parentNode;
+    if (n) out.push(n);
+    return out;
+  }
+  const children = Array.from(ed.childNodes);
+  for (let i = 0; i < children.length; i++) {
+    const ch = children[i];
+    if (ch.nodeType === 3 && !ch.nodeValue.trim()) continue;
+    let intersects = false;
+    try {
+      intersects = range.intersectsNode(ch);
+    } catch (e) {
+      intersects = false;
+    }
+    if (!intersects) continue;
+    if (_isAtStartOfNode(range.endContainer, range.endOffset, ch)) continue;
+    if (range.startContainer === ch && range.startOffset === (ch.nodeType === 3 ? ch.nodeValue.length : ch.childNodes.length))
+      continue;
+    out.push(ch);
+  }
+  return out;
+}
+
 function applyBlockStyle(tag) {
   const t = String(tag || 'p').toLowerCase();
   if (t !== 'p' && t !== 'h1' && t !== 'h2' && t !== 'h3') return false;
   const ed = document.getElementById('editor');
   if (!ed) return false;
   const sel = window.getSelection();
-  if (sel && sel.rangeCount > 0) {
-    const r = sel.getRangeAt(0);
-    if (_nodeInList(r.startContainer, ed) || _nodeInList(r.endContainer, ed))
-      return false;
+  if (!sel || sel.rangeCount === 0) return false;
+  const origRange = sel.getRangeAt(0);
+  if (!ed.contains(origRange.commonAncestorContainer)) return false;
+
+  const wasCollapsed = origRange.collapsed;
+  const topNodes = _topLevelSelectedNodes(ed, origRange);
+  if (!topNodes.length) return false;
+
+  const skipTags = { UL:1, OL:1, TABLE:1, HR:1 };
+  const styleableTags = { P:1, DIV:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1, BLOCKQUOTE:1 };
+
+  const beforeHtml = ed.innerHTML;
+  let eligibleCount = 0;
+  let changed = false;
+  const styledEls = [];
+
+  for (let i = 0; i < topNodes.length; i++) {
+    const node = topNodes[i];
+    if (node.nodeType === 1) {
+      const upper = node.tagName;
+      if (skipTags[upper]) continue;
+      if (!styleableTags[upper]) continue;
+      eligibleCount++;
+      if (upper.toLowerCase() === t) {
+        styledEls.push(node);
+        continue;
+      }
+      const rep = document.createElement(t);
+      const st = node.getAttribute('style');
+      if (st) rep.setAttribute('style', st);
+      while (node.firstChild) rep.appendChild(node.firstChild);
+      ed.replaceChild(rep, node);
+      styledEls.push(rep);
+      changed = true;
+    } else if (node.nodeType === 3 && node.nodeValue.trim().length > 0) {
+      eligibleCount++;
+      const rep = document.createElement(t);
+      ed.insertBefore(rep, node);
+      rep.appendChild(node);
+      styledEls.push(rep);
+      changed = true;
+    }
   }
-  ed.focus();
-  document.execCommand('formatBlock', false, '<' + t + '>');
-  bumpRevision(true);
-  window._selRev++;
+
+  if (eligibleCount === 0) return false;
+
+  if (styledEls.length > 0) {
+    ed.focus();
+    const newRange = document.createRange();
+    if (wasCollapsed && styledEls.length === 1) {
+      newRange.selectNodeContents(styledEls[0]);
+      newRange.collapse(true);
+    } else {
+      newRange.setStart(styledEls[0], 0);
+      const last = styledEls[styledEls.length - 1];
+      newRange.setEnd(last, last.childNodes.length);
+    }
+    sel.removeAllRanges();
+    sel.addRange(newRange);
+  }
+
+  if (changed) {
+    const afterHtml = ed.innerHTML;
+    window._inBatchEdit = true;
+    _pushSnapshotUndo(beforeHtml, afterHtml);
+    bumpRevision(true);
+    window._inBatchEdit = false;
+    window._selRev++;
+  }
   return true;
 }
 
