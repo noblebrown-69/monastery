@@ -128,10 +128,64 @@
 
 <script>
 window.monasteryDirty = false;
+window._monasteryRev = 0;
+window._wordCountRev = -1;
+window._cachedWordCount = 0;
+window._selRev = 1;
+window._lastPolledSelRev = 0;
+
+const _BLOCK_TAGS = {
+  P:1, DIV:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1,
+  LI:1, UL:1, OL:1, TD:1, TH:1, TR:1, TABLE:1,
+  BLOCKQUOTE:1, PRE:1, HR:1, BR:1, SECTION:1, ARTICLE:1
+};
+
+function bumpRevision(setDirty) {
+  window._monasteryRev++;
+  if (setDirty && !window._loading)
+    window.monasteryDirty = true;
+}
+
+function computeWordCountFast(root) {
+  if (!root) return 0;
+  let count = 0;
+  let inWord = false;
+  function walk(node) {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      const nt = child.nodeType;
+      if (nt === 3) {
+        const s = child.nodeValue;
+        for (let i = 0, len = s.length; i < len; i++) {
+          const c = s.charCodeAt(i);
+          if (c <= 32 || c === 160 || c === 8203) {
+            inWord = false;
+          } else if (!inWord) {
+            inWord = true;
+            count++;
+          }
+        }
+      } else if (nt === 1) {
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        const blk = !!_BLOCK_TAGS[tag];
+        if (blk) inWord = false;
+        if (tag !== 'BR' && tag !== 'HR' && tag !== 'INPUT')
+          walk(child);
+        if (blk) inWord = false;
+      }
+    }
+  }
+  walk(root);
+  return count;
+}
 
 function getWordCount() {
-  const text = document.getElementById('editor').innerText || '';
-  return text.trim().split(/\s+/).filter(Boolean).length;
+  if (window._wordCountRev === window._monasteryRev)
+    return window._cachedWordCount;
+  const ed = document.getElementById('editor');
+  window._cachedWordCount = computeWordCountFast(ed);
+  window._wordCountRev = window._monasteryRev;
+  return window._cachedWordCount;
 }
 function syncTaskState(box) {
   if (!box) return;
@@ -154,6 +208,8 @@ function setContent(html) {
   });
   window.monasteryDirty = false;
   window._loading = false;
+  bumpRevision(false);
+  window._selRev++;
 }
 
 function escapeHtml(s) {
@@ -178,10 +234,11 @@ function insertChecklist() {
     html = '<ul class="checklist">' + item('&#8203;') + '</ul>';
   }
   document.execCommand('insertHTML', false, html);
-  if (!window._loading) window.monasteryDirty = true;
+  bumpRevision(true);
 }
 function execCommand(cmd, val) {
   document.execCommand(cmd, false, val);
+  bumpRevision(true);
 }
 function markClean() {
   window.monasteryDirty = false;
@@ -320,14 +377,16 @@ function applyFontSize(pt) {
   document.execCommand('fontSize', false, '7');
   convertFontSizeMarkers(pt);
   applyInlineToSelection('fontSize', pt + 'pt');
-  window.monasteryDirty = true;
+  bumpRevision(true);
+  window._selRev++;
 }
 
 function applyFontFamily(name) {
   document.execCommand('styleWithCSS', false, true);
   document.execCommand('fontName', false, name);
   applyInlineToSelection('fontFamily', name);
-  window.monasteryDirty = true;
+  bumpRevision(true);
+  window._selRev++;
 }
 
 function parseFontFamilyTokens(stack) {
@@ -399,9 +458,22 @@ function styleProbeElement(el) {
   return inner || el;
 }
 
-function fontInfoFromElement(el) {
+function caretFontElement() {
+  const editor = document.getElementById('editor');
+  const el = selectionFontElement();
+  if (!el || el === editor) return editor;
+  let n = el;
+  while (n && n !== editor) {
+    if (n.style && (n.style.fontFamily || n.style.fontSize))
+      return n;
+    n = n.parentElement;
+  }
+  return el;
+}
+
+function fontInfoFromElement(el, probeDescendants) {
   const info = { family: '', pt: 0 };
-  const probe = styleProbeElement(el);
+  const probe = probeDescendants ? styleProbeElement(el) : el;
   if (!probe) return info;
   try {
     const cs = getComputedStyle(probe);
@@ -418,14 +490,26 @@ function fontInfoFromElement(el) {
 }
 
 function getSelectionFont() {
-  return fontInfoFromElement(selectionFontElement());
+  return fontInfoFromElement(caretFontElement(), false);
+}
+
+function pollEditorSnapshot(wantSel) {
+  const wc = getWordCount();
+  const dirty = !!window.monasteryDirty;
+  const rev = window._monasteryRev;
+  let sel = null;
+  if (wantSel && window._selRev !== window._lastPolledSelRev) {
+    window._lastPolledSelRev = window._selRev;
+    sel = getSelectionFont();
+  }
+  return [wc, dirty, rev, sel];
 }
 
 function getHeadingFont() {
   const editor = document.getElementById('editor');
   const heading = editor ? editor.querySelector('h1, h2, h3, h4, h5, h6') : null;
   const probe = heading ? styleProbeElement(heading) : editor;
-  const info = fontInfoFromElement(probe);
+  const info = fontInfoFromElement(probe, !!heading);
   info.found = !!heading;
   if (probe && probe.nodeType === Node.ELEMENT_NODE) {
     try {
@@ -436,7 +520,7 @@ function getHeadingFont() {
       sel.addRange(range);
     } catch (e) {}
   }
-  const caret = fontInfoFromElement(selectionFontElement());
+  const caret = fontInfoFromElement(caretFontElement(), false);
   info.caretFamily = caret.family;
   info.caretPt = caret.pt;
   return info;
@@ -503,20 +587,21 @@ function sanitizePasted(root) {
 
 (function setupEditor() {
   const ed = document.getElementById('editor');
-  const mark = function() { if (!window._loading) window.monasteryDirty = true; };
+  const mark = function() { bumpRevision(true); };
   ed.addEventListener('input', mark);
-  ed.addEventListener('keyup', mark);
+  ed.addEventListener('drop', function() { setTimeout(mark, 0); });
+  document.addEventListener('selectionchange', function() { window._selRev++; });
   ed.addEventListener('click', function(e) {
     if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
       return;
     syncTaskState(e.target);
-    if (!window._loading) window.monasteryDirty = true;
+    bumpRevision(true);
   });
   ed.addEventListener('change', function(e) {
     if (!e.target || !e.target.matches || !e.target.matches('input[type=checkbox]'))
       return;
     syncTaskState(e.target);
-    if (!window._loading) window.monasteryDirty = true;
+    bumpRevision(true);
   });
   ed.addEventListener('paste', function(e) {
     if (!e.clipboardData) return;
@@ -526,14 +611,14 @@ function sanitizePasted(root) {
     e.preventDefault();
     if (!html) {
       document.execCommand('insertText', false, text);
-      window.monasteryDirty = true;
+      bumpRevision(true);
       return;
     }
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
     sanitizePasted(tmp);
     document.execCommand('insertHTML', false, tmp.innerHTML || text);
-    window.monasteryDirty = true;
+    bumpRevision(true);
   });
 })();
 </script>

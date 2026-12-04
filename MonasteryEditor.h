@@ -22,12 +22,15 @@ public:
     QWebEngineView* webView() const { return m_webView; }
 
     void fetchHtml(const std::function<void(const QString &)> &callback);
+    void fetchHtmlIfDirtySince(qint64 lastSavedRev,
+                               const std::function<void(bool changed, qint64 rev, const QString &html)> &callback);
     void requestWordCount(const std::function<void(int)> &callback);
     bool queryDirtyNow();
     void markClean();
     void markDirty();
     bool isDirty() const { return m_dirty; }
     QString lastGoodHtml() const { return m_cachedHtml; }
+    static bool htmlIsEmpty(const QString &html);
     void applyFontSize(int pointSize);
     void applyFontFamily(const QString &name);
     void applyTheme(const Theme &theme);
@@ -45,6 +48,7 @@ private:
     void considerHtmlCache(const QString &html);
     void pollEditorState();
     void pollSelectionFont();
+    void handleFontProbeResult(const QVariant &result);
 
     QWebEngineView *m_webView;
     QTimer *m_pollTimer;
@@ -53,12 +57,16 @@ private:
     QString m_cachedSelFamily;
     int m_cachedSelPt = 0;
     bool m_isLoaded = false;
-    // lite: pending content applied on loadFinished; capped retry; throttled HTML pulls
+    // lite: pending content/theme applied on loadFinished; capped retry; revision-gated HTML pulls
     QString m_pendingHtml;
     bool m_hasPendingHtml = false;
     int m_setHtmlAttempts = 0;
+    Theme m_pendingTheme;
+    bool m_hasPendingTheme = false;
     qint64 m_lastHtmlPullMs = 0;
+    qint64 m_lastPulledHtmlRev = -1;
     void applyPendingHtml();
+    void applyThemeNow(const Theme &theme);
     bool m_dirty = false;
 };
 
