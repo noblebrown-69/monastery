@@ -119,6 +119,22 @@ static void applyLiteWebEngineFlags(int argc, char *argv[])
 }
 
 int main(int argc, char *argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--convert") == 0) {
+            QCoreApplication app(argc, argv);
+            app.setApplicationName("Monastery");
+            app.setApplicationVersion("2.0.1");
+            app.setOrganizationName("Monastery");
+            const QStringList args = app.arguments();
+            const int conv = args.indexOf(QStringLiteral("--convert"));
+            if (conv + 2 >= args.size()) {
+                std::fprintf(stderr, "usage: %s --convert <in> <out>\n", qPrintable(app.applicationName()));
+                return 1;
+            }
+            return runHeadlessConvert(args.at(conv + 1), args.at(conv + 2));
+        }
+    }
+
     applyLiteWebEngineFlags(argc, argv);
     ensureSpellcheckDictionariesPath(argc, argv);
     QApplication app(argc, argv);
@@ -127,14 +143,6 @@ int main(int argc, char *argv[]) {
     app.setOrganizationName("Monastery");
 
     const QStringList args = app.arguments();
-    const int conv = args.indexOf(QStringLiteral("--convert"));
-    if (conv >= 0) {
-        if (conv + 2 >= args.size()) {
-            std::fprintf(stderr, "usage: %s --convert <in> <out>\n", qPrintable(app.applicationName()));
-            return 1;
-        }
-        return runHeadlessConvert(args.at(conv + 1), args.at(conv + 2));
-    }
 
     MonasteryFrame frame;
     const QString leftover = firstLeftoverExistingFile(args);
@@ -143,6 +151,7 @@ int main(int argc, char *argv[]) {
     frame.show();
 
     const bool listen = args.contains(QStringLiteral("--listen"))
+        || args.contains(QStringLiteral("--bench"))
         || args.contains(QStringLiteral("--restore-no"))
         || args.contains(QStringLiteral("--restore-yes"))
         || args.contains(QStringLiteral("--save-as"))

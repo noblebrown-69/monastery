@@ -500,7 +500,7 @@ static int scriptedRestoreChoice()
     if (env == QLatin1String("yes") || env == QLatin1String("restore"))
         return 1;
     const QStringList args = QCoreApplication::arguments();
-    if (args.contains(QStringLiteral("--restore-no")))
+    if (args.contains(QStringLiteral("--restore-no")) || args.contains(QStringLiteral("--bench")))
         return 0;
     if (args.contains(QStringLiteral("--restore-yes")))
         return 1;
@@ -752,8 +752,13 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
     });
     connect(m_editor, &MonasteryEditor::ready, this, [this](bool ok) {
         if (ok) {
-            applyTheme(m_currentTheme.themeId, false);
-            QTimer::singleShot(150, this, &MonasteryFrame::maybeRestoreAutosave);
+            m_editor->applyTheme(m_currentTheme);
+            if (m_narrowMargins) {
+                m_editor->webView()->page()->runJavaScript(
+                    QStringLiteral("var p = document.querySelector('.page'); if (p) p.style.padding = '0.5in 0.5in';"));
+            }
+            const bool hasAutosave = QFileInfo::exists(m_docsDir + QStringLiteral("/Monastery_AutoSave.html"));
+            QTimer::singleShot(hasAutosave ? 150 : 0, this, &MonasteryFrame::maybeRestoreAutosave);
         }
     });
     connect(m_editor->webView()->page(), &QWebEnginePage::pdfPrintingFinished,
@@ -771,22 +776,7 @@ MonasteryFrame::MonasteryFrame(QWidget *parent) : QWidget(parent), m_currentThem
 
     setLayout(mainLayout);
 
-    // Global stylesheet for dark leather theme (QMessageBox + QFileDialog)
-    qApp->setStyleSheet("QMessageBox { background-color: #3C2F2F; color: #D4AF37; }"
-                        "QMessageBox QLabel { color: #D4AF37; font-weight: bold; }"
-                        "QMessageBox QPushButton { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; padding: 5px; }"
-                        "QMessageBox QPushButton:hover { background-color: #8B6F5A; }"
-                        "QFileDialog { background-color: #3C2F2F; color: #D4AF37; }"
-                        "QFileDialog QLabel, QFileDialog QLineEdit, QFileDialog QTreeView, QFileDialog QListView, QFileDialog QComboBox, QFileDialog QHeaderView::section { color: #D4AF37; background-color: #3C2F2F; }"
-                        "QFileDialog QPushButton { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; padding: 4px 8px; }"
-                        "QFileDialog QPushButton:hover { background-color: #8B6F5A; }"
-                        "QMenu { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; }"
-                        "QMenu::item:selected { background-color: #8B6F5A; color: #D4AF37; }"
-                        "QDialog { background-color: #3C2F2F; color: #D4AF37; }"
-                        "QDialog QLabel { color: #D4AF37; }"
-                        "QLineEdit { background-color: #5C4A3F; color: #F5E8C7; border: 1px solid #8B7355; padding: 4px; }"
-                        "QDialog QPushButton { background-color: #6F5A4A; color: #D4AF37; border: 1px solid #3C2F2F; padding: 5px; }");
-
+    // Global stylesheet and widget styling are applied once by applyTheme() below.
     setWindowIcon(QIcon(":/icons/monastery.png"));
 
     setMinimumSize(680, 460);  // lets us shrink freely while keeping UI usable
@@ -1004,6 +994,7 @@ void MonasteryFrame::onNew() {
     setMarkdownMode(false);
     m_editor->setHtml("<p></p>");
     m_currentFilePath.clear();
+    m_lastAutosavedRev = -1;
     m_editor->markClean();
     if (m_mdEdit) {
         QSignalBlocker block(m_mdEdit);
@@ -1049,7 +1040,9 @@ void MonasteryFrame::onAutoSave() {
         }
         return;
     }
-    m_editor->fetchHtml([this](const QString &html) {
+    m_editor->fetchHtmlIfDirtySince(m_lastAutosavedRev, [this, guard = QPointer<MonasteryFrame>(this)](bool changed, qint64 rev, const QString &html) {
+        if (!guard || !changed)
+            return;
         if (wouldClobberManuscript(html)) {
             m_statusBar->showMessage("Autosave skipped — empty or incomplete editor content");
             return;
@@ -1057,8 +1050,10 @@ void MonasteryFrame::onAutoSave() {
         const QString fileName = hasNamedDocument()
             ? autosaveSidecarPath()
             : (m_docsDir + "/Monastery_AutoSave.html");
-        if (writeHtmlFile(fileName, html))
+        if (writeHtmlFile(fileName, html)) {
+            m_lastAutosavedRev = rev;
             m_statusBar->showMessage("Auto-saved to " + fileName);
+        }
     });
 }
 
@@ -1624,11 +1619,7 @@ void MonasteryFrame::updateTitleBar() {
 }
 
 bool MonasteryFrame::htmlLooksEmpty(const QString &html) const {
-    QString t = html;
-    t.replace(QRegularExpression("<[^>]+>"), QStringLiteral(" "));
-    t.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
-    t.replace(QStringLiteral("&#160;"), QStringLiteral(" "));
-    return t.trimmed().isEmpty();
+    return MonasteryEditor::htmlIsEmpty(html);
 }
 
 bool MonasteryFrame::wouldClobberManuscript(const QString &incoming) const {
@@ -1668,6 +1659,7 @@ bool MonasteryFrame::persistDocument(const QString &path, const QString &html, b
     m_statusBar->showMessage("Saved to " + path);
     if (markCleanAfter) {
         m_editor->markClean();
+        m_lastAutosavedRev = -1;
         updateTitleBar();
     }
     return true;
@@ -1772,6 +1764,10 @@ void MonasteryFrame::maybeRestoreAutosave() {
     file.close();
 
     auto finishListen = [this](const QString &opened, const QString &recovery) {
+        if (QCoreApplication::arguments().contains(QStringLiteral("--bench"))) {
+            runBenchMode();
+            return;
+        }
         if (listenModeEnabled()) {
             emitListenHealth(opened, recovery);
             if (!maybeStartListenPrint())
@@ -1979,7 +1975,10 @@ void MonasteryFrame::applyTheme(ThemeId id, bool persist)
 {
     const Theme t = themeForId(id);
     m_currentTheme = t;
-    applyUiFont(t);
+    if (!m_chromeThemeApplied || m_appliedChromeTheme != id) {
+        m_chromeThemeApplied = true;
+        m_appliedChromeTheme = id;
+        applyUiFont(t);
 
     const QString chromeFg = t.pageAsObject ? t.pageBg : t.textOnChrome;
     const QString btnCss = QStringLiteral("border: none; background: transparent; color: %1;").arg(t.textOnChrome);
@@ -2080,6 +2079,7 @@ void MonasteryFrame::applyTheme(ThemeId id, bool persist)
     qApp->setStyleSheet(dialogCss);
 
     colorizeToolbarIcons(t);
+    }
 
     if (m_themeGroup) {
         const QSignalBlocker blocker(m_themeGroup);
@@ -2181,6 +2181,7 @@ bool MonasteryFrame::loadHtmlDocument(const QString &path)
     setMarkdownMode(false);
     m_editor->setHtml(html);
     m_currentFilePath = path;
+    m_lastAutosavedRev = -1;
     m_editor->markClean();
     updateTitleBar();
     m_statusBar->showMessage("File opened: " + path);
@@ -2343,6 +2344,83 @@ void MonasteryFrame::emitListenHealth(const QString &openedPath, const QString &
 
     listenLog("still_running", QStringLiteral("yes"));
     listenLog("health", healthOk ? QStringLiteral("ok") : QStringLiteral("fail"));
+}
+
+void MonasteryFrame::runBenchMode()
+{
+    if (!m_editor || !m_editor->webView() || !m_editor->webView()->page()) {
+        listenLog("health", QStringLiteral("fail"));
+        QCoreApplication::quit();
+        return;
+    }
+    QTimer::singleShot(120, this, [this, guard = QPointer<MonasteryFrame>(this)]() {
+        if (!guard)
+            return;
+        const QString js = QStringLiteral(
+            "(function(){"
+            "  const ed = document.getElementById('editor');"
+            "  if (!ed) return { ok: false };"
+            "  const t0 = performance.now();"
+            "  let legacyWc = 0;"
+            "  for (let i = 0; i < 10; i++) { legacyWc = (ed.innerText || '').trim().split(/\\s+/).filter(Boolean).length; }"
+            "  const legacyUs = ((performance.now() - t0) * 1000) / 10;"
+            "  const t1 = performance.now();"
+            "  let fastWc = 0;"
+            "  for (let i = 0; i < 50; i++) { window._wordCountRev = -1; fastWc = getWordCount(); }"
+            "  const fastDirtyUs = ((performance.now() - t1) * 1000) / 50;"
+            "  const t2 = performance.now();"
+            "  for (let i = 0; i < 1000; i++) { fastWc = getWordCount(); }"
+            "  const fastIdleUs = ((performance.now() - t2) * 1000) / 1000;"
+            "  const t3 = performance.now();"
+            "  for (let i = 0; i < 50; i++) { getSelectionFont(); }"
+            "  const selUs = ((performance.now() - t3) * 1000) / 50;"
+            "  const t4 = performance.now();"
+            "  const p = ed.querySelector('p') || ed;"
+            "  const range = document.createRange();"
+            "  range.selectNodeContents(p);"
+            "  range.collapse(false);"
+            "  const sel = window.getSelection();"
+            "  sel.removeAllRanges(); sel.addRange(range);"
+            "  for (let i = 0; i < 50; i++) {"
+            "    document.execCommand('insertText', false, 'x');"
+            "    bumpRevision(true);"
+            "    pollEditorSnapshot(true);"
+            "  }"
+            "  const typeMs = performance.now() - t4;"
+            "  const t5 = performance.now();"
+            "  const htmlLen = ed.innerHTML.length;"
+            "  const htmlPullMs = performance.now() - t5;"
+            "  window.monasteryDirty = false;"
+            "  return { ok: true, legacyWc: legacyWc, fastWc: fastWc, legacyUs: legacyUs, "
+            "           fastDirtyUs: fastDirtyUs, fastIdleUs: fastIdleUs, selUs: selUs, "
+            "           typeMs: typeMs, htmlPullMs: htmlPullMs, htmlLen: htmlLen };"
+            "})()"
+        );
+        m_editor->webView()->page()->runJavaScript(
+            js,
+            [guard](const QVariant &v) {
+                if (!guard)
+                    return;
+                const QVariantMap m = v.toMap();
+                if (!m.value(QStringLiteral("ok")).toBool()) {
+                    listenLog("health", QStringLiteral("fail"));
+                    QCoreApplication::quit();
+                    return;
+                }
+                listenLog("bench_legacy_wc", QString::number(m.value(QStringLiteral("legacyWc")).toInt()));
+                listenLog("bench_fast_wc", QString::number(m.value(QStringLiteral("fastWc")).toInt()));
+                listenLog("bench_legacy_wc_us", QString::number(m.value(QStringLiteral("legacyUs")).toDouble(), 'f', 1));
+                listenLog("bench_fast_wc_dirty_us", QString::number(m.value(QStringLiteral("fastDirtyUs")).toDouble(), 'f', 1));
+                listenLog("bench_fast_wc_idle_us", QString::number(m.value(QStringLiteral("fastIdleUs")).toDouble(), 'f', 2));
+                listenLog("bench_sel_font_us", QString::number(m.value(QStringLiteral("selUs")).toDouble(), 'f', 1));
+                listenLog("bench_typing_50_ms", QString::number(m.value(QStringLiteral("typeMs")).toDouble(), 'f', 2));
+                listenLog("bench_html_pull_ms", QString::number(m.value(QStringLiteral("htmlPullMs")).toDouble(), 'f', 2));
+                listenLog("bench_html_bytes", QString::number(m.value(QStringLiteral("htmlLen")).toInt()));
+                guard->m_editor->markClean();
+                listenLog("health", QStringLiteral("ok"));
+                QCoreApplication::quit();
+            });
+    });
 }
 
 void MonasteryFrame::requestListenQuit()

@@ -62,13 +62,47 @@ static QString jsStringLiteral(const QString &value)
     return QString::fromUtf8(json.mid(1, json.size() - 2));
 }
 
+bool MonasteryEditor::htmlIsEmpty(const QString &html)
+{
+    const QChar *p = html.constData();
+    const int n = html.size();
+    bool inTag = false;
+    for (int i = 0; i < n; ++i) {
+        const QChar c = p[i];
+        if (inTag) {
+            if (c == QLatin1Char('>'))
+                inTag = false;
+            continue;
+        }
+        if (c == QLatin1Char('<')) {
+            inTag = true;
+            continue;
+        }
+        if (c == QLatin1Char('&')) {
+            if (i + 5 < n && html.mid(i, 6).compare(QLatin1String("&nbsp;"), Qt::CaseInsensitive) == 0) {
+                i += 5;
+                continue;
+            }
+            if (i + 5 < n && html.mid(i, 6) == QLatin1String("&#160;")) {
+                i += 5;
+                continue;
+            }
+            if (i + 6 < n && html.mid(i, 7) == QLatin1String("&#8203;")) {
+                i += 6;
+                continue;
+            }
+            return false;
+        }
+        const ushort u = c.unicode();
+        if (u > 32 && u != 0x00A0 && u != 0x200B && !c.isSpace())
+            return false;
+    }
+    return true;
+}
+
 static bool htmlLooksEmpty(const QString &html)
 {
-    QString t = html;
-    t.replace(QRegularExpression("<[^>]+>"), QStringLiteral(" "));
-    t.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
-    t.replace(QStringLiteral("&#160;"), QStringLiteral(" "));
-    return t.trimmed().isEmpty();
+    return MonasteryEditor::htmlIsEmpty(html);
 }
 
 MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent)
@@ -115,6 +149,10 @@ MonasteryEditor::MonasteryEditor(QWidget *parent) : QWidget(parent)
     connect(page, &QWebEnginePage::loadFinished, this, [this](bool ok) {
         m_isLoaded = ok;
         if (ok) {
+            if (m_hasPendingTheme) {
+                m_hasPendingTheme = false;
+                applyThemeNow(m_pendingTheme);
+            }
             m_webView->page()->runJavaScript(
                 "var ed = document.getElementById('editor');"
                 "if (ed && !ed.innerHTML.trim()) { ed.innerHTML = '<p></p>'; }"
@@ -134,17 +172,35 @@ void MonasteryEditor::considerHtmlCache(const QString &html)
     m_cachedHtml = html;
 }
 
+void MonasteryEditor::handleFontProbeResult(const QVariant &result)
+{
+    if (!result.isValid() || result.isNull())
+        return;
+    const FontProbe p = parseFontProbe(result);
+    if (p.family.isEmpty() && p.pt <= 0)
+        return;
+    if (p.family == m_cachedSelFamily && p.pt == m_cachedSelPt)
+        return;
+    m_cachedSelFamily = p.family;
+    m_cachedSelPt = p.pt;
+    emit selectionFontChanged(p.family, p.pt);
+}
+
 void MonasteryEditor::pollEditorState()
 {
     if (!m_isLoaded)
         return;
-    // lite: skip work while hidden/minimized; one JS round-trip instead of three,
-    // and only copy the full innerHTML when the document is dirty (max every 3 s)
-    // or as a slow 30 s refresh. Previously ~the whole document crossed IPC every 900 ms.
+    // lite: skip work while hidden/minimized; one JS round-trip for word count, dirty,
+    // revision, and (when caret moved) selection font; only copy innerHTML when revision
+    // actually changed (throttled to 3 s while dirty or 30 s while clean).
     if (!isVisible() || (window() && window()->isMinimized()))
         return;
+    const bool wantSel = m_webView->hasFocus()
+        || (m_webView->focusProxy() && m_webView->focusProxy()->hasFocus());
     m_webView->page()->runJavaScript(
-        QStringLiteral("[ (typeof getWordCount==='function'?getWordCount():0), !!window.monasteryDirty ]"),
+        wantSel
+            ? QStringLiteral("typeof pollEditorSnapshot==='function'?pollEditorSnapshot(true):[(typeof getWordCount==='function'?getWordCount():0),!!window.monasteryDirty,window._monasteryRev||0,null]")
+            : QStringLiteral("typeof pollEditorSnapshot==='function'?pollEditorSnapshot(false):[(typeof getWordCount==='function'?getWordCount():0),!!window.monasteryDirty,window._monasteryRev||0,null]"),
         [this, guard = QPointer<MonasteryEditor>(this)](const QVariant &result) {
         if (!guard) return;
             const QVariantList l = result.toList();
@@ -160,10 +216,18 @@ void MonasteryEditor::pollEditorState()
                 m_dirty = dirty;
                 emit dirtyChanged(m_dirty);
             }
+            const qint64 rev = (l.size() >= 3) ? l.at(2).toLongLong() : -1;
+            if (l.size() >= 4 && l.at(3).isValid() && !l.at(3).isNull())
+                handleFontProbeResult(l.at(3));
+
+            const bool revChanged = (rev < 0) || (rev != m_lastPulledHtmlRev);
+            if (!revChanged)
+                return;
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             const qint64 age = now - m_lastHtmlPullMs;
-            if ((dirty && age >= 3000) || age >= 30000) {
+            if ((dirty && age >= 3000) || age >= 30000 || m_lastPulledHtmlRev < 0) {
                 m_lastHtmlPullMs = now;
+                m_lastPulledHtmlRev = rev;
                 m_webView->page()->runJavaScript(
                     "document.getElementById('editor') ? document.getElementById('editor').innerHTML : '';",
                     [this, guard](const QVariant &r) {
@@ -172,9 +236,6 @@ void MonasteryEditor::pollEditorState()
                     });
             }
         });
-
-    if (m_webView->hasFocus() || (m_webView->focusProxy() && m_webView->focusProxy()->hasFocus()))
-        pollSelectionFont();
 }
 
 void MonasteryEditor::pollSelectionFont()
@@ -184,15 +245,8 @@ void MonasteryEditor::pollSelectionFont()
     m_webView->page()->runJavaScript(
         QStringLiteral("typeof getSelectionFont==='function'?getSelectionFont():null"),
         [this, guard = QPointer<MonasteryEditor>(this)](const QVariant &result) {
-        if (!guard) return;
-            const FontProbe p = parseFontProbe(result);
-            if (p.family.isEmpty() && p.pt <= 0)
-                return;
-            if (p.family == m_cachedSelFamily && p.pt == m_cachedSelPt)
-                return;
-            m_cachedSelFamily = p.family;
-            m_cachedSelPt = p.pt;
-            emit selectionFontChanged(p.family, p.pt);
+            if (!guard) return;
+            handleFontProbeResult(result);
         });
 }
 
@@ -259,6 +313,40 @@ void MonasteryEditor::fetchHtml(const std::function<void(const QString &)> &call
             considerHtmlCache(html);
             if (callback)
                 callback(htmlLooksEmpty(html) ? m_cachedHtml : html);
+        });
+}
+
+void MonasteryEditor::fetchHtmlIfDirtySince(
+    qint64 lastSavedRev,
+    const std::function<void(bool changed, qint64 rev, const QString &html)> &callback)
+{
+    if (!m_isLoaded) {
+        if (callback)
+            callback(false, lastSavedRev, QString());
+        return;
+    }
+    const QString js = QStringLiteral(
+        "(function(){ var d=!!window.monasteryDirty, r=window._monasteryRev||0; "
+        "if (!d || r === %1) return [false, r, '']; "
+        "var ed=document.getElementById('editor'); return [true, r, ed ? ed.innerHTML : '']; })()")
+        .arg(lastSavedRev);
+    m_webView->page()->runJavaScript(
+        js,
+        [this, callback, guard = QPointer<MonasteryEditor>(this)](const QVariant &v) {
+            if (!guard) return;
+            const QVariantList l = v.toList();
+            if (l.size() < 3 || !l.at(0).toBool()) {
+                if (callback)
+                    callback(false, l.size() >= 2 ? l.at(1).toLongLong() : -1, QString());
+                return;
+            }
+            const qint64 rev = l.at(1).toLongLong();
+            const QString html = l.at(2).toString();
+            considerHtmlCache(html);
+            m_lastPulledHtmlRev = rev;
+            m_lastHtmlPullMs = QDateTime::currentMSecsSinceEpoch();
+            if (callback)
+                callback(true, rev, htmlLooksEmpty(html) ? m_cachedHtml : html);
         });
 }
 
@@ -400,10 +488,16 @@ void MonasteryEditor::applyTheme(const Theme &t)
     m_webView->setStyleSheet(QStringLiteral("QWebEngineView { background: %1; border: none; }").arg(desk));
 
     if (!m_isLoaded) {
-        QTimer::singleShot(80, this, [this, t]() { applyTheme(t); });
+        m_pendingTheme = t;
+        m_hasPendingTheme = true;
         return;
     }
+    m_hasPendingTheme = false;
+    applyThemeNow(t);
+}
 
+void MonasteryEditor::applyThemeNow(const Theme &t)
+{
     const QString js = QStringLiteral(
         "if (typeof applyTheme === 'function') applyTheme({"
         "id: %1, name: %2, pageBg: %3, pageText: %4, desk: %5,"

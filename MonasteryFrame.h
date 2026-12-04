@@ -109,6 +109,7 @@ private:
     void requestListenQuit();
     void onPdfPrintingFinished(const QString &path, bool success);
     bool maybeStartListenPrint();
+    void runBenchMode();
     bool documentIsDirty() const;
     void setupFindDialog();
     void runFind(bool backward);
@@ -145,6 +146,9 @@ private:
     bool m_markdownMode = false;
     bool m_listenQuitArmed = false;
     bool m_listenPrintPending = false;
+    bool m_chromeThemeApplied = false;
+    ThemeId m_appliedChromeTheme = ThemeId::Leather;
+    qint64 m_lastAutosavedRev = -1;
     QTemporaryFile *m_printTemp = nullptr;
     QString m_pendingLpPdf;
     QString m_pendingLpPrinter;
