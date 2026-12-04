@@ -1,3 +1,4 @@
+#include <QByteArray>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -7,6 +8,10 @@
 #include <cstdio>
 #include "DocumentIo.h"
 #include "MonasteryFrame.h"
+
+#ifndef MONASTERY_VERSION
+#define MONASTERY_VERSION "2.1.0"
+#endif
 
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
 {
@@ -18,6 +23,7 @@ static int runHeadlessConvert(const QString &inPath, const QString &outPath)
         ok = DocumentIo::writeFromHtml(outPath, html, &err);
     const QFileInfo outInfo(outPath);
     std::fprintf(stdout, "app: %s\n", qPrintable(QCoreApplication::applicationName()));
+    std::fprintf(stdout, "version: %s\n", qPrintable(QCoreApplication::applicationVersion()));
     std::fprintf(stdout, "in: %s\n", qPrintable(inInfo.absoluteFilePath()));
     std::fprintf(stdout, "out: %s\n", qPrintable(QFileInfo(outPath).absoluteFilePath()));
     std::fprintf(stdout, "in_size: %lld\n", static_cast<long long>(inInfo.size()));
@@ -94,22 +100,54 @@ static void ensureSpellcheckDictionariesPath(int argc, char *argv[])
     }
 }
 
+// lite: low-RAM QtWebEngine defaults (Qt 6.4 / Chromium 102). Disable with
+// --full or MONASTERY_FULL=1 (or WEBENGINE_FULL=1). Flags already present are not duplicated.
+static void applyLiteWebEngineFlags(int argc, char *argv[])
+{
+    for (int i = 1; i < argc; ++i)
+        if (qstrcmp(argv[i], "--full") == 0)
+            return;
+    if (qEnvironmentVariableIntValue("MONASTERY_FULL") || qEnvironmentVariableIntValue("WEBENGINE_FULL"))
+        return;
+    QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
+    const char *lite[] = {
+        "--renderer-process-limit=1",
+        "--disable-background-networking",
+        "--js-flags=--max-old-space-size=128",
+    };
+    for (const char *f : lite) {
+        const QByteArray key = QByteArray(f).split('=').first();
+        if (!flags.contains(key))
+            flags += (flags.isEmpty() ? "" : " ") + QByteArray(f);
+    }
+    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
+}
+
 int main(int argc, char *argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--convert") == 0) {
+            QCoreApplication app(argc, argv);
+            app.setApplicationName("Monastery");
+            app.setApplicationVersion(QStringLiteral(MONASTERY_VERSION));
+            app.setOrganizationName("Monastery");
+            const QStringList args = app.arguments();
+            const int conv = args.indexOf(QStringLiteral("--convert"));
+            if (conv + 2 >= args.size()) {
+                std::fprintf(stderr, "usage: %s --convert <in> <out>\n", qPrintable(app.applicationName()));
+                return 1;
+            }
+            return runHeadlessConvert(args.at(conv + 1), args.at(conv + 2));
+        }
+    }
+
+    applyLiteWebEngineFlags(argc, argv);
     ensureSpellcheckDictionariesPath(argc, argv);
     QApplication app(argc, argv);
     app.setApplicationName("Monastery");
-    app.setApplicationVersion("2.0.1");
+    app.setApplicationVersion(QStringLiteral(MONASTERY_VERSION));
     app.setOrganizationName("Monastery");
 
     const QStringList args = app.arguments();
-    const int conv = args.indexOf(QStringLiteral("--convert"));
-    if (conv >= 0) {
-        if (conv + 2 >= args.size()) {
-            std::fprintf(stderr, "usage: %s --convert <in> <out>\n", qPrintable(app.applicationName()));
-            return 1;
-        }
-        return runHeadlessConvert(args.at(conv + 1), args.at(conv + 2));
-    }
 
     MonasteryFrame frame;
     const QString leftover = firstLeftoverExistingFile(args);
@@ -118,6 +156,8 @@ int main(int argc, char *argv[]) {
     frame.show();
 
     const bool listen = args.contains(QStringLiteral("--listen"))
+        || args.contains(QStringLiteral("--bench"))
+        || args.contains(QStringLiteral("--self-test"))
         || args.contains(QStringLiteral("--restore-no"))
         || args.contains(QStringLiteral("--restore-yes"))
         || args.contains(QStringLiteral("--save-as"))
