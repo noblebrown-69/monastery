@@ -9,6 +9,10 @@
 #include "DocumentIo.h"
 #include "MonasteryFrame.h"
 
+#ifndef MONASTERY_VERSION
+#define MONASTERY_VERSION "2.1.0"
+#endif
+
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
 {
     QString err;
@@ -19,6 +23,7 @@ static int runHeadlessConvert(const QString &inPath, const QString &outPath)
         ok = DocumentIo::writeFromHtml(outPath, html, &err);
     const QFileInfo outInfo(outPath);
     std::fprintf(stdout, "app: %s\n", qPrintable(QCoreApplication::applicationName()));
+    std::fprintf(stdout, "version: %s\n", qPrintable(QCoreApplication::applicationVersion()));
     std::fprintf(stdout, "in: %s\n", qPrintable(inInfo.absoluteFilePath()));
     std::fprintf(stdout, "out: %s\n", qPrintable(QFileInfo(outPath).absoluteFilePath()));
     std::fprintf(stdout, "in_size: %lld\n", static_cast<long long>(inInfo.size()));
@@ -123,7 +128,7 @@ int main(int argc, char *argv[]) {
         if (qstrcmp(argv[i], "--convert") == 0) {
             QCoreApplication app(argc, argv);
             app.setApplicationName("Monastery");
-            app.setApplicationVersion("2.0.1");
+            app.setApplicationVersion(QStringLiteral(MONASTERY_VERSION));
             app.setOrganizationName("Monastery");
             const QStringList args = app.arguments();
             const int conv = args.indexOf(QStringLiteral("--convert"));
@@ -139,7 +144,7 @@ int main(int argc, char *argv[]) {
     ensureSpellcheckDictionariesPath(argc, argv);
     QApplication app(argc, argv);
     app.setApplicationName("Monastery");
-    app.setApplicationVersion("2.0.1");
+    app.setApplicationVersion(QStringLiteral(MONASTERY_VERSION));
     app.setOrganizationName("Monastery");
 
     const QStringList args = app.arguments();
