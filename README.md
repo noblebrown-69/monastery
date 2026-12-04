@@ -2,27 +2,41 @@
 
 A calm, portable Linux word processor. One AppImage. No install. Drop it in Dropbox and write.
 
-Qt6 + C++. The page is a real sheet of parchment on a leather desk. Three other skins live under **Theme**.
+Qt6 + C++ with a Chromium (Qt WebEngine) page. The default page is a sheet of parchment on a leather desk; four other skins live under **Theme**.
 
 ![Monastery](https://github.com/noblebrown-69/monastery/raw/main/screenshot2.0.png)
 
-## What's in 2.0
+## What's new in 2.1
 
-- **Parchment page** — 8.5 × 11 in Chromium editor, gold selection, leather chrome
-- **Themes** — Leather (default), WordPerfect 5.1, Matrix, IBM Amber. Frame, menus, icons, and page all switch together. Last theme is remembered.
+- **Find & Replace** — Ctrl+F / Ctrl+H, Match Case, Replace and Replace All. Finds across bold/italic runs, non-breaking spaces and paragraph breaks. Replace All on thousands of matches is one undo step, and whitespace-only searches never eat paragraph breaks.
+- **Tables** — Table → Insert Table (rows × columns, optional header), add/delete rows and columns, Delete Table. Handles merged cells, keeps cell checklists and table styling, and every operation undoes in one step. Tables print ink on white.
+- **Paragraph styles** — Normal, Heading 1–3 from the toolbar combo, the Style menu or Ctrl+Alt+0…3. Styling a selection styles each paragraph on its own and leaves lists and tables alone.
+- **Unified undo/redo** — typing, formatting, Replace All, styles and table edits share one history. Undo and redo put the caret back where it was. The right-click menu's Undo/Redo use the same history.
+- **Faster** — revision-gated polling, a zero-reflow word count, lower-RAM WebEngine defaults, and a headless `--convert` mode.
+- **Atomic, safer saves** — HTML, DOCX and Markdown are written to a temp file, fsynced and renamed into place. Symlinks and file permissions are preserved, read-only files are refused rather than overwritten, and a failed save never touches the original.
+- **BushidOS Neon theme** — the BushidOS desktop palette, with *Follow BushidOS theme* (on by default) and a manual override.
+- **Test suite** — `tests/run-tests.sh` (round-trip, atomic-save safety, autosave restore, a live WebEngine self-test, PDF ink check) and `tests/bench-perf.sh`.
+
+## Everything else
+
+- **Parchment page** — 8.5 × 11 in editor, gold selection, leather chrome
+- **Themes** — Leather (default), WordPerfect 5.1, Matrix, IBM Amber, BushidOS Neon. Frame, menus, icons and page switch together. The last theme is remembered.
 - **Writer-safe files** — Save and autosave will not write empty HTML over a manuscript. Named documents autosave to a sidecar `*_autosave.html`. Untitled work goes to `Docs/Monastery_AutoSave.html` and offers restore on launch.
-- **Dirty documents** — Title bar shows the filename and a `*`. Close, New, and Open ask if the buffer changed. File → Exit goes through the same path.
-- **Find** — Ctrl+F
-- **Focus** — F11 hides the menu, toolbar, and status. Title bar stays so you can still drag the window.
+- **Dirty documents** — the title bar shows the filename and a `*`. Close, New, Open and File → Exit ask if the buffer changed.
+- **Focus** — F11 hides the menu, toolbar and status bar.
 - **PDF** — Letter, real inch margins, black type on white. The desk and parchment stay on screen, not in the export.
-- **Narrow margins**, live word count, B/I/U, lists, alignment, page break
-- **Portable AppImage** — Qt6, WebEngine, and Hunspell dictionaries are inside. No system Qt required.
+- Narrow margins, live word count, B/I/U/strike, lists, checklists, alignment, page break, spell check (bundled `en-US`)
+- **Portable AppImage** — Qt6, WebEngine and Hunspell dictionaries are inside. No system Qt required.
 
-HTML is the document format for now.
+## Files
+
+Monastery opens and saves **HTML** (native) and **Word `.docx`**. It can also open `.md`, `.markdown` and `.txt` as a plain source view.
+
+Markdown, plain text and code belong in **手帳 Techo**, the BushidOS text editor. Techo is the desktop default for Markdown; Monastery does not try to replace it.
 
 ## Download
 
-Get `Monastery.AppImage` from [Releases](https://github.com/noblebrown-69/monastery/releases).
+Get the AppImage from [Releases](https://github.com/noblebrown-69/monastery/releases).
 
 ```bash
 chmod +x Monastery.AppImage
@@ -43,11 +57,25 @@ ninja -C build
 ./build/Monastery
 ```
 
+If Qt 6 WebEngine is a private build under `~/.local/opt/qt6-webengine`, CMake picks it up automatically. A fresh configure may need `LD_LIBRARY_PATH=$HOME/.local/opt/qt6-webengine/usr/lib/x86_64-linux-gnu` so Qt's `qmlimportscanner` can load.
+
 AppImage (uses the binary you just built; does not wipe `build/`):
 
 ```bash
-./build-appimage.sh
+./build-appimage.sh          # writes ./Monastery.AppImage
+./install-appimage.sh        # copies it into place, keeping a dated backup
 ```
+
+## Tests
+
+```bash
+./tests/run-tests.sh ./build/Monastery        # or ./Monastery.AppImage
+./tests/bench-perf.sh ./build/Monastery
+```
+
+Both run on a private, isolated virtual display and a temporary Docs directory, so they never touch your screen or your manuscripts. `ODA_ARC_RUN` selects the GPU wrapper.
+
+Headless health checks: `Monastery --convert in.html out.docx` and `Monastery --listen file.html` both print `version:` and `health:` lines.
 
 ## Theme notes
 
@@ -57,6 +85,7 @@ AppImage (uses the binary you just built; does not wipe `build/`):
 | WordPerfect 5.1 | IBM text-mode blue `#0000AA`, grey menu | White on blue |
 | Matrix | Black | `#00FF41` |
 | IBM Amber | Black | P3 phosphor `#FFB000` |
+| BushidOS Neon | Flat dark page, BushidOS palette | Matches the BushidOS desktop |
 
 PDF export is always ink on white, regardless of theme.
 
