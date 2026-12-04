@@ -134,6 +134,10 @@ window._wordCountRev = -1;
 window._cachedWordCount = 0;
 window._selRev = 1;
 window._lastPolledSelRev = 0;
+window._undoGroups = [];
+window._redoGroups = [];
+window._inUndoRedo = false;
+window._inBatchEdit = false;
 
 const _BLOCK_TAGS = {
   P:1, DIV:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1,
@@ -143,8 +147,11 @@ const _BLOCK_TAGS = {
 
 function bumpRevision(setDirty) {
   window._monasteryRev++;
-  if (setDirty && !window._loading)
+  if (setDirty && !window._loading) {
     window.monasteryDirty = true;
+    if (!window._inUndoRedo && !window._inBatchEdit)
+      window._redoGroups.length = 0;
+  }
 }
 
 function computeWordCountFast(root) {
@@ -209,6 +216,8 @@ function setContent(html) {
   });
   window.monasteryDirty = false;
   window._loading = false;
+  window._undoGroups.length = 0;
+  window._redoGroups.length = 0;
   bumpRevision(false);
   window._selRev++;
 }
@@ -364,6 +373,42 @@ function tableOp(op) {
   return false;
 }
 function execCommand(cmd, val) {
+  if (cmd === 'undo') {
+    const top = window._undoGroups.length ? window._undoGroups[window._undoGroups.length - 1] : null;
+    if (top && top.rev === window._monasteryRev) {
+      window._undoGroups.pop();
+      window._inUndoRedo = true;
+      for (let i = 0; i < top.steps; i++)
+        document.execCommand('undo', false, null);
+      window._inUndoRedo = false;
+      bumpRevision(true);
+      window._redoGroups.push({ rev: window._monasteryRev, steps: top.steps });
+      return;
+    }
+    window._inUndoRedo = true;
+    document.execCommand('undo', false, val);
+    window._inUndoRedo = false;
+    bumpRevision(true);
+    return;
+  }
+  if (cmd === 'redo') {
+    const top = window._redoGroups.length ? window._redoGroups[window._redoGroups.length - 1] : null;
+    if (top && top.rev === window._monasteryRev) {
+      window._redoGroups.pop();
+      window._inUndoRedo = true;
+      for (let i = 0; i < top.steps; i++)
+        document.execCommand('redo', false, null);
+      window._inUndoRedo = false;
+      bumpRevision(true);
+      window._undoGroups.push({ rev: window._monasteryRev, steps: top.steps });
+      return;
+    }
+    window._inUndoRedo = true;
+    document.execCommand('redo', false, val);
+    window._inUndoRedo = false;
+    bumpRevision(true);
+    return;
+  }
   document.execCommand(cmd, false, val);
   bumpRevision(true);
 }
@@ -471,45 +516,29 @@ function replaceCurrent(needle, replacement, matchCase) {
 function replaceAllText(needle, replacement, matchCase) {
   const ed = document.getElementById('editor');
   if (!ed || !needle) return { replaced: 0 };
-  // Sync checkbox attributes before cloning so checked states survive replace-all
-  ed.querySelectorAll('li.task input[type=checkbox]').forEach(function(box) { syncTaskState(box); });
-  const clone = ed.cloneNode(true);
-  const search = matchCase ? needle : needle.toLowerCase();
-  const nlen = needle.length;
-  let count = 0;
-  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT, null, false);
-  let node;
-  while ((node = walker.nextNode())) {
-    const val = node.nodeValue;
-    if (!val) continue;
-    const hay = matchCase ? val : val.toLowerCase();
-    let pos = hay.indexOf(search);
-    if (pos === -1) continue;
-    let out = '';
-    let last = 0;
-    while (pos !== -1) {
-      out += val.slice(last, pos) + replacement;
-      last = pos + nlen;
-      count++;
-      pos = hay.indexOf(search, last);
-    }
-    out += val.slice(last);
-    node.nodeValue = out;
-  }
-  if (count === 0) return { replaced: 0 };
+  const matches = _collectMatches(ed, needle, !!matchCase);
+  if (!matches.length) return { replaced: 0 };
   ed.focus();
-  const range = document.createRange();
-  range.selectNodeContents(ed);
   const sel = window.getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
-  document.execCommand('insertHTML', false, clone.innerHTML);
-  ed.querySelectorAll('li.task input[type=checkbox]').forEach(function(box) {
-    box.checked = box.hasAttribute('checked');
-    syncTaskState(box);
-  });
+  let steps = 0;
+  window._inBatchEdit = true;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const m = matches[i];
+    const range = document.createRange();
+    range.setStart(m.node, m.start);
+    range.setEnd(m.node, m.end);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand('insertText', false, replacement);
+    steps++;
+  }
+  window._inBatchEdit = false;
+  window._redoGroups.length = 0;
   bumpRevision(true);
-  return { replaced: count };
+  if (steps > 1) {
+    window._undoGroups.push({ rev: window._monasteryRev, steps: steps });
+  }
+  return { replaced: steps };
 }
 
 function applyTheme(t) {
@@ -883,6 +912,24 @@ function sanitizePasted(root) {
   const ed = document.getElementById('editor');
   const mark = function() { bumpRevision(true); };
   ed.addEventListener('input', mark);
+  ed.addEventListener('keydown', function(e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'z' && !e.shiftKey) {
+        const top = window._undoGroups.length ? window._undoGroups[window._undoGroups.length - 1] : null;
+        if (top && top.rev === window._monasteryRev) {
+          e.preventDefault();
+          execCommand('undo');
+        }
+      } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+        const top = window._redoGroups.length ? window._redoGroups[window._redoGroups.length - 1] : null;
+        if (top && top.rev === window._monasteryRev) {
+          e.preventDefault();
+          execCommand('redo');
+        }
+      }
+    }
+  });
   ed.addEventListener('drop', function() { setTimeout(mark, 0); });
   document.addEventListener('selectionchange', function() { window._selRev++; });
   ed.addEventListener('click', function(e) {
