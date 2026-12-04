@@ -34,6 +34,12 @@ public:
     void applyFontSize(int pointSize);
     void applyFontFamily(const QString &name);
     void applyTheme(const Theme &theme);
+    void findText(const QString &needle, bool backward, bool matchCase,
+                  const std::function<void(bool found, int index, int total)> &callback);
+    void replaceCurrent(const QString &needle, const QString &replacement, bool matchCase,
+                        const std::function<void(int replaced, int remaining, int index)> &callback);
+    void replaceAll(const QString &needle, const QString &replacement, bool matchCase,
+                    const std::function<void(int replaced)> &callback);
     void requestHeadingFont(const std::function<void(const QString &family, int pt,
                                                      const QString &caretFamily, int caretPt,
                                                      bool found)> &callback);

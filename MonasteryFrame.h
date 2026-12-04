@@ -21,6 +21,7 @@ class QPlainTextEdit;
 class QStackedWidget;
 class QFontComboBox;
 class QComboBox;
+class QCheckBox;
 class QTemporaryFile;
 
 class MonasteryFrame : public QWidget {
@@ -66,8 +67,11 @@ private slots:
     void updateWordCount();
     void onToggleNarrowMargins();
     void onFind();
+    void onReplace();
     void onFindNext();
     void onFindPrevious();
+    void onReplaceCurrent();
+    void onReplaceAll();
     void onToggleFocusMode();
     void maybeRestoreAutosave();
     void updateTitleBar();
@@ -160,6 +164,12 @@ private:
 
     QDialog *m_findDialog = nullptr;
     QLineEdit *m_findEdit = nullptr;
+    QWidget *m_replaceRow = nullptr;
+    QLineEdit *m_replaceEdit = nullptr;
+    QPushButton *m_replaceBtn = nullptr;
+    QPushButton *m_replaceAllBtn = nullptr;
+    QCheckBox *m_findCaseCheck = nullptr;
+    QLabel *m_findStatusLabel = nullptr;
 
     // Resize handling
     bool m_resizing;
@@ -194,6 +204,7 @@ private:
     QAction *m_pasteAction;
     QAction *m_narrowMarginsAction;
     QAction *m_findAction;
+    QAction *m_replaceAction;
     QAction *m_focusModeAction;
     QLabel *m_wordCountLabel;
 };

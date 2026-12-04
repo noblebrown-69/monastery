@@ -247,6 +247,144 @@ function isDirty() {
   return !!window.monasteryDirty;
 }
 
+function _collectMatches(root, needle, matchCase) {
+  const matches = [];
+  if (!root || !needle) return matches;
+  const search = matchCase ? needle : needle.toLowerCase();
+  const nlen = needle.length;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+  let node;
+  while ((node = walker.nextNode())) {
+    const val = node.nodeValue;
+    if (!val) continue;
+    const hay = matchCase ? val : val.toLowerCase();
+    let pos = 0;
+    while ((pos = hay.indexOf(search, pos)) !== -1) {
+      matches.push({ node: node, start: pos, end: pos + nlen });
+      pos += nlen;
+    }
+  }
+  return matches;
+}
+
+function _selectMatch(m) {
+  const range = document.createRange();
+  range.setStart(m.node, m.start);
+  range.setEnd(m.node, m.end);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  try {
+    const el = m.node.parentElement;
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  } catch (e) {}
+}
+
+function findAndSelect(needle, backward, matchCase) {
+  const ed = document.getElementById('editor');
+  if (!ed || !needle) return { found: false, index: 0, total: 0 };
+  const matches = _collectMatches(ed, needle, !!matchCase);
+  if (!matches.length) return { found: false, index: 0, total: 0 };
+
+  const sel = window.getSelection();
+  let curRange = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0) : null;
+  if (curRange && !ed.contains(curRange.startContainer))
+    curRange = null;
+
+  let chosen = backward ? matches.length - 1 : 0;
+  if (curRange) {
+    if (!backward) {
+      for (let i = 0; i < matches.length; i++) {
+        const mr = document.createRange();
+        mr.setStart(matches[i].node, matches[i].start);
+        mr.setEnd(matches[i].node, matches[i].end);
+        if (mr.compareBoundaryPoints(Range.START_TO_END, curRange) >= 0 &&
+            !(mr.compareBoundaryPoints(Range.START_TO_START, curRange) === 0 &&
+              mr.compareBoundaryPoints(Range.END_TO_END, curRange) === 0)) {
+          chosen = i;
+          break;
+        }
+      }
+    } else {
+      for (let i = matches.length - 1; i >= 0; i--) {
+        const mr = document.createRange();
+        mr.setStart(matches[i].node, matches[i].start);
+        mr.setEnd(matches[i].node, matches[i].end);
+        if (mr.compareBoundaryPoints(Range.END_TO_START, curRange) <= 0 &&
+            !(mr.compareBoundaryPoints(Range.START_TO_START, curRange) === 0 &&
+              mr.compareBoundaryPoints(Range.END_TO_END, curRange) === 0)) {
+          chosen = i;
+          break;
+        }
+      }
+    }
+  }
+  _selectMatch(matches[chosen]);
+  return { found: true, index: chosen + 1, total: matches.length };
+}
+
+function replaceCurrent(needle, replacement, matchCase) {
+  const ed = document.getElementById('editor');
+  if (!ed || !needle) return { replaced: 0, remaining: 0 };
+  const sel = window.getSelection();
+  let curText = (sel && sel.rangeCount > 0 && ed.contains(sel.getRangeAt(0).startContainer))
+    ? sel.toString() : '';
+  const eq = matchCase ? (curText === needle) : (curText.toLowerCase() === needle.toLowerCase());
+  if (!eq) {
+    const hit = findAndSelect(needle, false, matchCase);
+    if (!hit.found) return { replaced: 0, remaining: 0 };
+  }
+  ed.focus();
+  document.execCommand('insertText', false, replacement);
+  bumpRevision(true);
+  const next = findAndSelect(needle, false, matchCase);
+  return { replaced: 1, remaining: next.total, index: next.index };
+}
+
+function replaceAllText(needle, replacement, matchCase) {
+  const ed = document.getElementById('editor');
+  if (!ed || !needle) return { replaced: 0 };
+  // Sync checkbox attributes before cloning so checked states survive replace-all
+  ed.querySelectorAll('li.task input[type=checkbox]').forEach(function(box) { syncTaskState(box); });
+  const clone = ed.cloneNode(true);
+  const search = matchCase ? needle : needle.toLowerCase();
+  const nlen = needle.length;
+  let count = 0;
+  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT, null, false);
+  let node;
+  while ((node = walker.nextNode())) {
+    const val = node.nodeValue;
+    if (!val) continue;
+    const hay = matchCase ? val : val.toLowerCase();
+    let pos = hay.indexOf(search);
+    if (pos === -1) continue;
+    let out = '';
+    let last = 0;
+    while (pos !== -1) {
+      out += val.slice(last, pos) + replacement;
+      last = pos + nlen;
+      count++;
+      pos = hay.indexOf(search, last);
+    }
+    out += val.slice(last);
+    node.nodeValue = out;
+  }
+  if (count === 0) return { replaced: 0 };
+  ed.focus();
+  const range = document.createRange();
+  range.selectNodeContents(ed);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.execCommand('insertHTML', false, clone.innerHTML);
+  ed.querySelectorAll('li.task input[type=checkbox]').forEach(function(box) {
+    box.checked = box.hasAttribute('checked');
+    syncTaskState(box);
+  });
+  bumpRevision(true);
+  return { replaced: count };
+}
+
 function applyTheme(t) {
   if (!t) return;
   const root = document.documentElement;
