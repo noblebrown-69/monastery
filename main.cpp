@@ -10,7 +10,7 @@
 #include "MonasteryFrame.h"
 
 #ifndef MONASTERY_VERSION
-#define MONASTERY_VERSION "2.1.1"
+#define MONASTERY_VERSION "2.1.2"
 #endif
 
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
@@ -175,7 +175,13 @@ int main(int argc, char *argv[]) {
         || !qEnvironmentVariable("MONASTERY_RESTORE").isEmpty()
         || !qEnvironmentVariable("MONASTERY_SAVE_AS").isEmpty();
     if (listen) {
-        QTimer::singleShot(20000, &app, []() {
+        // --self-test builds and edits multi-megabyte documents, which takes longer than the
+        // short health checks (tests/run-tests.sh gives it 90 s); other modes keep 20 s.
+        int watchdogMs = args.contains(QStringLiteral("--self-test")) ? 85000 : 20000;
+        const int envMs = qEnvironmentVariableIntValue("MONASTERY_WATCHDOG_MS");  // test hook
+        if (envMs > 0)
+            watchdogMs = envMs;
+        QTimer::singleShot(watchdogMs, &app, []() {
             std::fprintf(stdout, "health: timeout\n");
             std::fflush(stdout);
             QCoreApplication::quit();
