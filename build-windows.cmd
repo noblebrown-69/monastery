@@ -24,6 +24,8 @@ rem vcpkg runtime DLLs (zlib, minizip, hunspell, iconv...)
 copy /y "%DEV%\vcpkg\installed\x64-windows\bin\*.dll" "%OUT%\" >nul
 copy /y dictionaries\*.bdic "%OUT%\qtwebengine_dictionaries\" >nul
 windeployqt --release --no-compiler-runtime --no-opengl-sw "%OUT%\Monastery.exe" || exit /b 1
+rem Offscreen platform plugin so --self-test can run headless.
+copy /y "%QTDIR%\plugins\platforms\qoffscreen.dll" "%OUT%\platforms\" >nul
 rem App-local MSVC runtime so the folder runs on a PC without the VC++ redistributable.
 for %%d in (vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll concrt140.dll) do (
   if exist "%SystemRoot%\System32\%%d" copy /y "%SystemRoot%\System32\%%d" "%OUT%\" >nul
