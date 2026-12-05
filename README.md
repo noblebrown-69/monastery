@@ -6,6 +6,13 @@ Qt6 + C++ with a Chromium (Qt WebEngine) page. The default page is a sheet of pa
 
 ![Monastery](https://github.com/noblebrown-69/monastery/raw/main/screenshot2.0.png)
 
+## What's new in 2.1.1
+
+- **Deep undo on big books** — undo now stores only what changed in each step, so a 3 MB manuscript keeps up to 200 steps (it used to keep two). Memory stays bounded.
+- **Fast typing on big books** — keystrokes no longer copy the whole document; typing in a 3 MB book costs about what the browser itself needs (~2–4 ms per key, was ~12–24 ms).
+- **Fast Replace All** — one pass and one undo step; 33,000 replacements in a 3 MB book take about half a second (was 7–8 s).
+- `Monastery --version` prints the version and exits.
+
 ## What's new in 2.1
 
 - **Find & Replace** — Ctrl+F / Ctrl+H, Match Case, Replace and Replace All. Finds across bold/italic runs, non-breaking spaces and paragraph breaks. Replace All on thousands of matches is one undo step, and whitespace-only searches never eat paragraph breaks.
