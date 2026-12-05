@@ -6,6 +6,13 @@ Qt6 + C++ with a Chromium (Qt WebEngine) page. The default page is a sheet of pa
 
 ![Monastery](https://github.com/noblebrown-69/monastery/raw/main/screenshot2.0.png)
 
+## What's new in 2.1.2
+
+- **A checkbox tick is its own undo step** — tick a checklist item and undo (or redo) puts it back exactly, even if you did not type anything afterwards.
+- **Toolbar and menu edits undo exactly, and cost almost nothing on big books** — bold, italic, font size, font family and similar commands are recorded lazily, like typing. Font size and font family used to take two undo steps and did not undo byte-for-byte; each is now one exact step.
+- **Select All no longer stalls on big books** — finding the blocks a selection touches now scales with the number of top-level paragraphs, not the whole document (it took seconds at 3 MB).
+- **Self-test no longer crashes at shutdown** — the `--self-test` watchdog now matches the test runner's 90 s limit, and a late script result after the window starts closing is ignored. `tests/run-tests.sh` has a regression check.
+
 ## What's new in 2.1.1
 
 - **Deep undo on big books** — undo now stores only what changed in each step, so a 3 MB manuscript keeps up to 200 steps (it used to keep two). Memory stays bounded.
