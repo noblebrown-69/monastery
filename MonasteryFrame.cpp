@@ -34,6 +34,7 @@
 #include <QTemporaryFile>
 #include <QWebEnginePage>
 #include <QMouseEvent>
+#include <QKeyEvent>
 #include <QResizeEvent>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -3112,6 +3113,51 @@ void MonasteryFrame::runSelfTestMode()
             "  const p3NoBr = !ed.querySelector('h2 br');"
             "  execCommand('undo');"
             "  const p3UndoTags = Array.from(ed.children).map(function(el){ return el.tagName; }).join(',');"
+            "  const bigWords = 'the quick brown fox jumps over a lazy dog while monks copy manuscripts by candle light and'.split(' ');"
+            "  let bigHtml = ''; let bigI = 0;"
+            "  while (bigHtml.length < 3 * 1024 * 1024) { let para = ''; for (let w = 0; w < 60; w++) para += bigWords[(bigI * 7 + w) % bigWords.length] + ' '; bigHtml += (bigI % 40 === 0 ? '<h2>Chapter ' + bigI + '</h2>' : '') + '<p>' + para + 'para' + bigI + '.</p>'; bigI++; }"
+            "  setContent(bigHtml);"
+            "  const bigOrig = ed.innerHTML;"
+            "  const caretAt = function(el, off) { const tn = el.firstChild; const rr = document.createRange(); rr.setStart(tn, Math.min(off, tn.nodeValue.length)); rr.collapse(true); s.removeAllRanges(); s.addRange(rr); };"
+            "  for (let di = 0; di < 12; di++) { caretAt(ed.children[300 + di * 400], 4); execCommand('insertText', 'D' + di + ' '); }"
+            "  const bigRaD = replaceAllText('lazy', 'sleepy', false);"
+            "  const bigFinal = ed.innerHTML;"
+            "  const bigDepthStats = getUndoHistoryStats();"
+            "  for (let di = 0; di < 13; di++) execCommand('undo');"
+            "  const bigUndoAllExact = ed.innerHTML === bigOrig;"
+            "  for (let di = 0; di < 13; di++) execCommand('redo');"
+            "  const bigRedoAllExact = ed.innerHTML === bigFinal;"
+            "  setContent(bigHtml);"
+            "  caretAt(ed.children[500], 5);"
+            "  const bigKeyTimes = []; const bigBareTimes = [];"
+            "  for (let ki = 0; ki < 40; ki++) {"
+            "    const kt = performance.now();"
+            "    ed.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'k' }));"
+            "    document.execCommand('insertText', false, 'k');"
+            "    bigKeyTimes.push(performance.now() - kt);"
+            "  }"
+            "  window._inExecCmd = true;"
+            "  for (let ki = 0; ki < 40; ki++) { const kt = performance.now(); document.execCommand('insertText', false, 'b'); bigBareTimes.push(performance.now() - kt); }"
+            "  window._inExecCmd = false;"
+            "  bigKeyTimes.sort(function(a, b) { return a - b; }); bigBareTimes.sort(function(a, b) { return a - b; });"
+            "  const bigKeyMedian = bigKeyTimes[20]; const bigBareMedian = bigBareTimes[20];"
+            "  setContent(bigHtml);"
+            "  caretAt(ed.children[500], 5);"
+            "  for (let ki = 0; ki < 30; ki++) { ed.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'q' })); document.execCommand('insertText', false, 'q'); }"
+            "  const bigTypedHasRun = ed.textContent.indexOf('q'.repeat(30)) >= 0;"
+            "  const bigTypeDepth = getUndoHistoryStats().undoDepth;"
+            "  execCommand('undo');"
+            "  const bigTypeUndoExact = ed.innerHTML === bigOrig;"
+            "  setContent(bigHtml);"
+            "  const bigRaDepth0 = getUndoHistoryStats().undoDepth;"
+            "  const bigRaStart = performance.now();"
+            "  const bigRa = replaceAllText('lazy', 'sleepy', false);"
+            "  const bigRaMs = performance.now() - bigRaStart;"
+            "  const bigRaOneStep = getUndoHistoryStats().undoDepth === bigRaDepth0 + 1;"
+            "  const bigRaAll = bigRa.replaced > 30000 && ed.textContent.indexOf('lazy') < 0;"
+            "  execCommand('undo');"
+            "  const bigRaUndoExact = ed.innerHTML === bigOrig;"
+            "  setContent('<p></p>');"
             "  setContent('<p>Input event probe</p>');"
             "  const cleanBeforeInput = !window.monasteryDirty;"
             "  const revBeforeInput = window._monasteryRev || 0;"
@@ -3157,7 +3203,14 @@ void MonasteryFrame::runSelfTestMode()
             "           styleH1: styleH1, styleH2: styleH2, styleH3: styleH3, styleP: styleP,"
             "           liNoHeading: liNoHeading, chkNoHeading: chkNoHeading,"
             "           saApplied: saApplied, saTags: saTags, saNoNestedList: saNoNestedList, saUndoTags: saUndoTags,"
-            "           p3Applied: p3Applied, p3Tags: p3Tags, p3NoBr: p3NoBr, p3UndoTags: p3UndoTags };"
+            "           p3Applied: p3Applied, p3Tags: p3Tags, p3NoBr: p3NoBr, p3UndoTags: p3UndoTags,"
+            "           bigMB: bigOrig.length / 1048576, bigRaD: bigRaD.replaced, bigDepth: bigDepthStats.undoDepth,"
+            "           bigDepthBytes: bigDepthStats.totalBytes, bigDepthMaxBytes: bigDepthStats.maxBytes,"
+            "           bigUndoAllExact: bigUndoAllExact, bigRedoAllExact: bigRedoAllExact,"
+            "           bigKeyMedian: bigKeyMedian, bigBareMedian: bigBareMedian, bigTypedHasRun: bigTypedHasRun,"
+            "           bigTypeDepth: bigTypeDepth, bigTypeUndoExact: bigTypeUndoExact,"
+            "           bigRaMs: bigRaMs, bigRaCount: bigRa.replaced, bigRaOneStep: bigRaOneStep, bigRaAll: bigRaAll,"
+            "           bigRaUndoExact: bigRaUndoExact };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -3223,6 +3276,36 @@ void MonasteryFrame::runSelfTestMode()
                 chk("selftest_checkbox_click_no_corrupt_undo",
                     m.value(QStringLiteral("chkNativeZero")).toBool()
                     && m.value(QStringLiteral("chkUndoClean")).toBool());
+                listenLog("selftest_big_doc_mb", QString::number(m.value(QStringLiteral("bigMB")).toDouble(), 'f', 2));
+                listenLog("selftest_big_undo_depth", QString::number(m.value(QStringLiteral("bigDepth")).toInt()));
+                listenLog("selftest_big_undo_bytes", QString::number(m.value(QStringLiteral("bigDepthBytes")).toLongLong()));
+                listenLog("selftest_big_key_median_ms", QString::number(m.value(QStringLiteral("bigKeyMedian")).toDouble(), 'f', 2));
+                listenLog("selftest_big_key_bare_median_ms", QString::number(m.value(QStringLiteral("bigBareMedian")).toDouble(), 'f', 2));
+                listenLog("selftest_big_replace_all_ms", QString::number(m.value(QStringLiteral("bigRaMs")).toDouble(), 'f', 0));
+                listenLog("selftest_big_replace_all_count", QString::number(m.value(QStringLiteral("bigRaCount")).toInt()));
+                // 3 MB book: 13 steps (12 typing runs + a 33k-match Replace All) all
+                // undo and redo exactly; the old 16 MB full-copy cap kept only 2.
+                chk("selftest_big_doc_undo_depth_exact",
+                    m.value(QStringLiteral("bigMB")).toDouble() >= 2.9
+                    && m.value(QStringLiteral("bigDepth")).toInt() >= 13
+                    && m.value(QStringLiteral("bigUndoAllExact")).toBool()
+                    && m.value(QStringLiteral("bigRedoAllExact")).toBool()
+                    && m.value(QStringLiteral("bigDepthBytes")).toLongLong() < 8LL * 1024 * 1024
+                    && m.value(QStringLiteral("bigDepthBytes")).toLongLong() <= m.value(QStringLiteral("bigDepthMaxBytes")).toLongLong());
+                // Typing on a 3 MB book: the undo hooks must add almost nothing on
+                // top of the browser's own insert (was ~12 ms per key in 2.1.0).
+                chk("selftest_big_doc_typing_fast",
+                    m.value(QStringLiteral("bigKeyMedian")).toDouble() < 8.0
+                    && m.value(QStringLiteral("bigKeyMedian")).toDouble() - m.value(QStringLiteral("bigBareMedian")).toDouble() < 2.0
+                    && m.value(QStringLiteral("bigTypedHasRun")).toBool()
+                    && m.value(QStringLiteral("bigTypeDepth")).toInt() == 1
+                    && m.value(QStringLiteral("bigTypeUndoExact")).toBool());
+                // Replace All of ~33k matches: one pass, one undo step (was 7-8 s).
+                chk("selftest_big_doc_replace_all_fast_one_step",
+                    m.value(QStringLiteral("bigRaAll")).toBool()
+                    && m.value(QStringLiteral("bigRaOneStep")).toBool()
+                    && m.value(QStringLiteral("bigRaUndoExact")).toBool()
+                    && m.value(QStringLiteral("bigRaMs")).toDouble() < 2500.0);
                 chk("selftest_undo_memory_dedup_and_cap",
                     m.value(QStringLiteral("memDedup")).toBool()
                     && m.value(QStringLiteral("memMaxBytes")).toLongLong() > 0
@@ -3355,9 +3438,60 @@ void MonasteryFrame::runSelfTestMode()
                     listenLog("selftest_input_event_qt_dirty", qtDirty ? QStringLiteral("pass") : QStringLiteral("FAIL"));
                     if (!qtDirty)
                         finalOk = false;
-                    guard->m_listenQuitArmed = true;
-                    listenLog("health", finalOk ? QStringLiteral("ok") : QStringLiteral("fail"));
-                    QCoreApplication::exit(finalOk ? 0 : 1);
+                    // Real keyboard path: Qt key events -> Chromium -> beforeinput/input.
+                    // Typing is snapshotted lazily, so this proves real keys open a
+                    // run (beforeinput fires) and that the run is one exact undo step.
+                    guard->m_editor->webView()->page()->runJavaScript(QStringLiteral(
+                        "(function(){ const ed = document.getElementById('editor');"
+                        " setContent('<p>keys</p>'); window._selftestBi = 0;"
+                        " if (!window._selftestBiHooked) { ed.addEventListener('beforeinput', function(){ window._selftestBi++; }); window._selftestBiHooked = true; }"
+                        " ed.focus(); const r = document.createRange(); r.selectNodeContents(ed.firstChild); r.collapse(false);"
+                        " const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); return true; })()"),
+                        [guard, finalOk](const QVariant &) {
+                            if (!guard)
+                                return;
+                            QWidget *target = guard->m_editor->webView()->focusProxy();
+                            if (!target)
+                                target = guard->m_editor->webView();
+                            target->setFocus();
+                            const QString keys = QStringLiteral("abc");
+                            for (const QChar ch : keys) {
+                                const int code = Qt::Key_A + (ch.unicode() - 'a');
+                                QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier, QString(ch));
+                                QKeyEvent release(QEvent::KeyRelease, code, Qt::NoModifier, QString(ch));
+                                QCoreApplication::sendEvent(target, &press);
+                                QCoreApplication::sendEvent(target, &release);
+                            }
+                            QTimer::singleShot(900, guard, [guard, finalOk]() {
+                                if (!guard)
+                                    return;
+                                guard->m_editor->webView()->page()->runJavaScript(QStringLiteral(
+                                    "(function(){ const ed = document.getElementById('editor');"
+                                    " const typed = ed.textContent; const bi = window._selftestBi || 0;"
+                                    " const depth = getUndoHistoryStats().undoDepth;"
+                                    " execCommand('undo'); const undone = ed.textContent;"
+                                    " execCommand('redo'); const redone = ed.textContent;"
+                                    " return { typed: typed, bi: bi, depth: depth, undone: undone, redone: redone }; })()"),
+                                    [guard, finalOk](const QVariant &kv) {
+                                        if (!guard)
+                                            return;
+                                        bool okAll = finalOk;
+                                        const QVariantMap km = kv.toMap();
+                                        const bool keysOk = km.value(QStringLiteral("typed")).toString() == QStringLiteral("keysabc")
+                                            && km.value(QStringLiteral("bi")).toInt() >= 3
+                                            && km.value(QStringLiteral("depth")).toInt() == 1
+                                            && km.value(QStringLiteral("undone")).toString() == QStringLiteral("keys")
+                                            && km.value(QStringLiteral("redone")).toString() == QStringLiteral("keysabc");
+                                        listenLog("selftest_real_keys_typed", km.value(QStringLiteral("typed")).toString());
+                                        listenLog("selftest_real_keys_lazy_undo_step", keysOk ? QStringLiteral("pass") : QStringLiteral("FAIL"));
+                                        if (!keysOk)
+                                            okAll = false;
+                                        guard->m_listenQuitArmed = true;
+                                        listenLog("health", okAll ? QStringLiteral("ok") : QStringLiteral("fail"));
+                                        QCoreApplication::exit(okAll ? 0 : 1);
+                                    });
+                            });
+                        });
                 });
             });
     });
