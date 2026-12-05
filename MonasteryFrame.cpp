@@ -3380,9 +3380,12 @@ void MonasteryFrame::runSelfTestMode()
                     && m.value(QStringLiteral("bigDepthBytes")).toLongLong() < 8LL * 1024 * 1024
                     && m.value(QStringLiteral("bigDepthBytes")).toLongLong() <= m.value(QStringLiteral("bigDepthMaxBytes")).toLongLong());
                 // Typing on a 3 MB book: the undo hooks must add almost nothing on
-                // top of the browser's own insert (was ~12 ms per key in 2.1.0).
+                // top of the browser's own insert (was ~12 ms per key in 2.1.0). The 8 ms cap
+                // assumes a desktop CPU; on slower machines (e.g. a 1 GHz laptop where Chromium's
+                // bare insert alone is ~14 ms) the cap follows the bare insert plus 2 ms.
                 chk("selftest_big_doc_typing_fast",
-                    m.value(QStringLiteral("bigKeyMedian")).toDouble() < 8.0
+                    m.value(QStringLiteral("bigKeyMedian")).toDouble()
+                        < qMax(8.0, m.value(QStringLiteral("bigBareMedian")).toDouble() + 2.0)
                     && m.value(QStringLiteral("bigKeyMedian")).toDouble() - m.value(QStringLiteral("bigBareMedian")).toDouble() < 2.0
                     && m.value(QStringLiteral("bigTypedHasRun")).toBool()
                     && m.value(QStringLiteral("bigTypeDepth")).toInt() == 1
