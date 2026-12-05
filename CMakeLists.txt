@@ -50,7 +50,7 @@ target_compile_definitions(Monastery PRIVATE MONASTERY_VERSION="${PROJECT_VERSIO
 if(WIN32)
     find_path(MINIZIP_INCLUDE_DIR minizip/zip.h REQUIRED)
     find_library(MINIZIP_LIBRARY NAMES minizip libminizip REQUIRED)
-    find_library(ZLIB_LIBRARY NAMES zlib z zlib1 REQUIRED)
+    find_library(ZLIB_LIBRARY NAMES zlib z libz zlib1 REQUIRED)
     target_include_directories(Monastery PRIVATE ${MINIZIP_INCLUDE_DIR})
     target_compile_definitions(Monastery PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
