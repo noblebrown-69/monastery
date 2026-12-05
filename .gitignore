@@ -9,3 +9,5 @@ Makefile
 
 AppDir/
 aqtinstall.log
+build-win/
+package-win/
