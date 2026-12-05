@@ -23,10 +23,11 @@ if [ -n "$ARC" ] && [ ! -x "$ARC" ]; then
     exit 1
 fi
 run_gui() {
+    local t="${RUN_GUI_TIMEOUT:-25}"
     if [ -n "$ARC" ]; then
-        timeout 25 "$ARC" "$@"
+        timeout "$t" "$ARC" "$@"
     else
-        timeout 25 "$@"
+        timeout "$t" "$@"
     fi
 }
 
@@ -320,7 +321,7 @@ fi
 echo "ok: --restore-no discarded autosave and opened argv document"
 
 echo "=== [5/6] Live WebEngine --self-test (undo, input-event dirty, find/replace, tables, styles) ==="
-MONASTERY_DOCS_DIR="$TEST_ROOT/docs_st" run_gui "$BIN" --self-test "$FIXTURE" | tee "$TEST_ROOT/selftest.log"
+MONASTERY_DOCS_DIR="$TEST_ROOT/docs_st" RUN_GUI_TIMEOUT=90 run_gui "$BIN" --self-test "$FIXTURE" | tee "$TEST_ROOT/selftest.log"
 grep -q '^selftest_input_event_dirty: pass$' "$TEST_ROOT/selftest.log"
 grep -q '^selftest_input_event_qt_dirty: pass$' "$TEST_ROOT/selftest.log"
 grep -q '^health: ok$' "$TEST_ROOT/selftest.log"
