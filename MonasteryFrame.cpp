@@ -2948,9 +2948,11 @@ void MonasteryFrame::runSelfTestMode()
             "  replaceAllText('foo', 'bar', false);"
             "  const cbox = ed.querySelector('input[type=checkbox]');"
             "  cbox.click();"
-            "  const chkNativeZero = (getUndoHistoryStats().undoDepth === 1);"
+            "  const chkNativeZero = (getUndoHistoryStats().undoDepth === 2);"
             "  execCommand('undo');"
-            "  const chkUndoClean = ed.querySelector('p').textContent === 'foo';"
+            "  const chkTickUndone = ed.querySelector('p').textContent === 'bar' && !ed.querySelector('input[type=checkbox]').checked;"
+            "  execCommand('undo');"
+            "  const chkUndoClean = chkTickUndone && ed.querySelector('p').textContent === 'foo';"
             "  const bigChunk = '<p>' + 'alpha '.repeat(50000) + 'TOKEN_A</p>';"
             "  setContent(bigChunk);"
             "  for (let bi = 0; bi < 35; bi++) {"
@@ -3158,6 +3160,49 @@ void MonasteryFrame::runSelfTestMode()
             "  execCommand('undo');"
             "  const bigRaUndoExact = ed.innerHTML === bigOrig;"
             "  setContent('<p></p>');"
+            "  const tickHtml = '<p>foo</p><ul class=\"checklist\"><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>One</span></li><li class=\"task\"><input type=\"checkbox\" contenteditable=\"false\"><span>Two</span></li></ul><p>tail</p>';"
+            "  setContent(tickHtml);"
+            "  const tk0 = ed.innerHTML;"
+            "  ed.querySelectorAll('input[type=checkbox]')[0].click();"
+            "  const tk1 = ed.innerHTML;"
+            "  const tkDepth = getUndoHistoryStats().undoDepth;"
+            "  execCommand('undo');"
+            "  const tkUndoExact = (ed.innerHTML === tk0) && !ed.querySelectorAll('input[type=checkbox]')[0].checked;"
+            "  execCommand('redo');"
+            "  const tkRedoExact = (ed.innerHTML === tk1) && ed.querySelectorAll('input[type=checkbox]')[0].checked;"
+            "  ed.querySelectorAll('input[type=checkbox]')[1].click();"
+            "  const tk2 = ed.innerHTML;"
+            "  const tkTwoDepth = getUndoHistoryStats().undoDepth;"
+            "  caretAt(ed.children[0], 1);"
+            "  ed.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'Q' }));"
+            "  document.execCommand('insertText', false, 'Q');"
+            "  const tk3 = ed.innerHTML;"
+            "  execCommand('undo'); const tkMixU1 = ed.innerHTML === tk2;"
+            "  execCommand('undo'); const tkMixU2 = ed.innerHTML === tk1;"
+            "  execCommand('undo'); const tkMixU3 = ed.innerHTML === tk0;"
+            "  execCommand('redo'); execCommand('redo'); execCommand('redo');"
+            "  const tkMixRedo = ed.innerHTML === tk3;"
+            "  const midHtml = bigHtml.slice(0, bigHtml.indexOf('</p>', 1024 * 1024) + 4);"
+            "  setContent(midHtml);"
+            "  const pgOrig = ed.innerHTML;"
+            "  const selTop = function(i) { const rr = document.createRange(); rr.selectNodeContents(ed.children[i]); s.removeAllRanges(); s.addRange(rr); };"
+            "  selTop(100); const pgB0 = performance.now(); execCommand('bold'); const pgBoldMs = performance.now() - pgB0;"
+            "  const pgLazy = !!(window._typingRun && window._typingRun.step);"
+            "  const pgStatsEarly = window._undoStates.length;"
+            "  selTop(110); const pgF0 = performance.now(); applyFontSize(14); const pgFontMs = performance.now() - pgF0;"
+            "  selTop(120); applyFontFamily('Courier New');"
+            "  selTop(130); execCommand('italic');"
+            "  const pgFinal = ed.innerHTML;"
+            "  const pgDepth = getUndoHistoryStats().undoDepth;"
+            "  const pgBytes = getUndoHistoryStats().totalBytes;"
+            "  for (let pi = 0; pi < 4; pi++) execCommand('undo');"
+            "  const pgUndoExact = ed.innerHTML === pgOrig;"
+            "  for (let pi = 0; pi < 4; pi++) execCommand('redo');"
+            "  const pgRedoExact = ed.innerHTML === pgFinal;"
+            "  const allR = document.createRange(); allR.selectNodeContents(ed); s.removeAllRanges(); s.addRange(allR);"
+            "  const tsT0 = performance.now(); const tsN = topSelectionTargets().length; const tsMs = performance.now() - tsT0;"
+            "  const tsAll = tsN === ed.children.length;"
+            "  setContent('<p></p>');"
             "  setContent('<p>Input event probe</p>');"
             "  const cleanBeforeInput = !window.monasteryDirty;"
             "  const revBeforeInput = window._monasteryRev || 0;"
@@ -3210,7 +3255,12 @@ void MonasteryFrame::runSelfTestMode()
             "           bigKeyMedian: bigKeyMedian, bigBareMedian: bigBareMedian, bigTypedHasRun: bigTypedHasRun,"
             "           bigTypeDepth: bigTypeDepth, bigTypeUndoExact: bigTypeUndoExact,"
             "           bigRaMs: bigRaMs, bigRaCount: bigRa.replaced, bigRaOneStep: bigRaOneStep, bigRaAll: bigRaAll,"
-            "           bigRaUndoExact: bigRaUndoExact };"
+            "           bigRaUndoExact: bigRaUndoExact,"
+            "           tkDepth: tkDepth, tkUndoExact: tkUndoExact, tkRedoExact: tkRedoExact, tkTwoDepth: tkTwoDepth,"
+            "           tkMixU1: tkMixU1, tkMixU2: tkMixU2, tkMixU3: tkMixU3, tkMixRedo: tkMixRedo,"
+            "           pgBoldMs: pgBoldMs, pgFontMs: pgFontMs, pgLazy: pgLazy, pgStatesEarly: pgStatsEarly, pgDepth: pgDepth,"
+            "           pgBytes: pgBytes, pgUndoExact: pgUndoExact, pgRedoExact: pgRedoExact,"
+            "           tsMs: tsMs, tsAll: tsAll };"
             "})()"
         );
         m_editor->webView()->page()->runJavaScript(
@@ -3224,6 +3274,13 @@ void MonasteryFrame::runSelfTestMode()
                     if (!cond)
                         ok = false;
                 };
+                // The page can be torn down (watchdog quit, window closing) while the script is
+                // still running; Qt then delivers an invalid result. Never touch the widgets then.
+                if (!v.isValid() || QCoreApplication::closingDown()) {
+                    listenLog("selftest_js_result", QStringLiteral("none (page torn down or script timed out)"));
+                    listenLog("selftest_js_ok", QStringLiteral("FAIL"));
+                    return;
+                }
                 const QVariantMap m = v.toMap();
                 chk("selftest_js_ok", m.value(QStringLiteral("ok")).toBool());
                 chk("selftest_clean_after_load", m.value(QStringLiteral("cleanAfterLoad")).toBool());
@@ -3306,6 +3363,32 @@ void MonasteryFrame::runSelfTestMode()
                     && m.value(QStringLiteral("bigRaOneStep")).toBool()
                     && m.value(QStringLiteral("bigRaUndoExact")).toBool()
                     && m.value(QStringLiteral("bigRaMs")).toDouble() < 2500.0);
+                // A checkbox tick with nothing typed after it is its own exact undo step.
+                chk("selftest_checkbox_tick_own_undo_step",
+                    m.value(QStringLiteral("tkDepth")).toInt() == 1
+                    && m.value(QStringLiteral("tkUndoExact")).toBool()
+                    && m.value(QStringLiteral("tkRedoExact")).toBool()
+                    && m.value(QStringLiteral("tkTwoDepth")).toInt() == 2
+                    && m.value(QStringLiteral("tkMixU1")).toBool()
+                    && m.value(QStringLiteral("tkMixU2")).toBool()
+                    && m.value(QStringLiteral("tkMixU3")).toBool()
+                    && m.value(QStringLiteral("tkMixRedo")).toBool());
+                listenLog("selftest_programmatic_bold_ms", QString::number(m.value(QStringLiteral("pgBoldMs")).toDouble(), 'f', 1));
+                listenLog("selftest_programmatic_fontsize_ms", QString::number(m.value(QStringLiteral("pgFontMs")).toDouble(), 'f', 1));
+                listenLog("selftest_select_all_targets_ms", QString::number(m.value(QStringLiteral("tsMs")).toDouble(), 'f', 1));
+                // Scripted edits (bold, font size, font family) are lazy single steps: nothing is
+                // serialized when they run, undo/redo of 4 of them on a 3 MB book is byte-exact, and
+                // finding the blocks a selection touches no longer scans the whole document.
+                chk("selftest_programmatic_edits_lazy_exact",
+                    m.value(QStringLiteral("pgLazy")).toBool()
+                    && m.value(QStringLiteral("pgStatesEarly")).toInt() == 1
+                    && m.value(QStringLiteral("pgDepth")).toInt() == 4
+                    && m.value(QStringLiteral("pgUndoExact")).toBool()
+                    && m.value(QStringLiteral("pgRedoExact")).toBool()
+                    && m.value(QStringLiteral("pgBytes")).toLongLong() < 2LL * 1024 * 1024
+                    && m.value(QStringLiteral("pgFontMs")).toDouble() < 70.0
+                    && m.value(QStringLiteral("tsAll")).toBool()
+                    && m.value(QStringLiteral("tsMs")).toDouble() < 40.0);
                 chk("selftest_undo_memory_dedup_and_cap",
                     m.value(QStringLiteral("memDedup")).toBool()
                     && m.value(QStringLiteral("memMaxBytes")).toLongLong() > 0

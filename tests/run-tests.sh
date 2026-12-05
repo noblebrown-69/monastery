@@ -330,6 +330,19 @@ if grep -q ': FAIL$' "$TEST_ROOT/selftest.log"; then
     exit 1
 fi
 
+# Regression: when the watchdog ends --self-test while the page script is still running, the
+# late (invalid) result callback must not crash the app (it used to segfault in updateTitleBar).
+set +e
+MONASTERY_WATCHDOG_MS=2500 MONASTERY_DOCS_DIR="$TEST_ROOT/docs_st2" RUN_GUI_TIMEOUT=60 run_gui "$BIN" --self-test "$FIXTURE" > "$TEST_ROOT/selftest_teardown.log" 2>&1
+TEARDOWN_RC=$?
+set -e
+if [ "$TEARDOWN_RC" -ge 128 ]; then
+    echo "FAIL: --self-test crashed (rc=$TEARDOWN_RC) when the watchdog fired mid-script" >&2
+    exit 1
+fi
+grep -q '^health: timeout$' "$TEST_ROOT/selftest_teardown.log"
+echo "ok: late result callback during teardown does not crash (rc=$TEARDOWN_RC)"
+
 echo "=== [6/6] Print-to-PDF check (real ink-on-white pixel verification) ==="
 PDF="$TEST_ROOT/print_test.pdf"
 MONASTERY_DOCS_DIR="$TEST_ROOT/docs_pdf" run_gui "$BIN" --listen --restore-no --print-to-file "$PDF" "$FIXTURE" > "$TEST_ROOT/pdf.log" 2>&1
