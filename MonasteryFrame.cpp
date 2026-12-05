@@ -33,6 +33,7 @@
 #include <QProcess>
 #include <QTemporaryFile>
 #include <QWebEnginePage>
+#include <QWebEngineView>
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QResizeEvent>
@@ -429,7 +430,11 @@ static void listenLogPrinters()
     listenLog("printers", QString::number(printers.size()));
     listenLog("default_printer", def.isEmpty() ? QStringLiteral("(none)") : def);
     listenLog("has_brother", brother ? QStringLiteral("yes") : QStringLiteral("no"));
+#ifdef Q_OS_WIN
+    listenLog("print_dialog", QStringLiteral("qt"));
+#else
     listenLog("print_dialog", printers.isEmpty() ? QStringLiteral("qt") : QStringLiteral("cups"));
+#endif
 }
 
 
@@ -1177,7 +1182,9 @@ void MonasteryFrame::onAutoSave() {
 }
 
 void MonasteryFrame::onPrint() {
-    QPrinter printer(QPrinter::HighResolution);
+    // Heap-owned so the Windows path can hand it to the async WebEngine print job.
+    auto printerOwner = std::make_unique<QPrinter>(QPrinter::HighResolution);
+    QPrinter &printer = *printerOwner;
     const QString defName = QPrinterInfo::defaultPrinterName();
     if (!defName.isEmpty())
         printer.setPrinterName(defName);
@@ -1207,6 +1214,29 @@ void MonasteryFrame::onPrint() {
         m_statusBar->showMessage("Printing to file: " + fileName);
         return;
     }
+
+#ifdef Q_OS_WIN
+    // Windows has no CUPS/lp: render the page straight to the chosen printer.
+    {
+        QWebEngineView *view = m_editor->webView();
+        QPrinter *winPrinter = printerOwner.release();
+        auto conn = std::make_shared<QMetaObject::Connection>();
+        *conn = connect(view, &QWebEngineView::printFinished, this,
+                        [this, winPrinter, conn](bool ok) {
+            QObject::disconnect(*conn);
+            delete winPrinter;
+            if (ok) {
+                m_statusBar->showMessage("Sent to printer");
+            } else {
+                m_statusBar->showMessage("Print failed");
+                QMessageBox::warning(this, "Print Failed", "Could not print the document.");
+            }
+        });
+        view->print(winPrinter);
+        m_statusBar->showMessage("Printing...");
+        return;
+    }
+#endif
 
     if (m_printTemp) {
         m_printTemp->deleteLater();
