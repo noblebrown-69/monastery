@@ -1,10 +1,17 @@
 # Monastery
 
-A calm, portable Linux word processor. One AppImage. No install. Drop it in Dropbox and write.
+A calm, portable word processor for Linux and Windows. One AppImage (Linux) or one portable folder (Windows). No install. Drop it in Dropbox and write.
 
 Qt6 + C++ with a Chromium (Qt WebEngine) page. The default page is a sheet of parchment on a leather desk; four other skins live under **Theme**.
 
 ![Monastery](https://github.com/noblebrown-69/monastery/raw/main/screenshot2.0.png)
+
+## What's new in 2.1.3
+
+- **Windows build** — Monastery now runs on Windows 10/11 (x64) as a portable folder: unzip `Monastery-2.1.3-windows-x86_64.zip` anywhere (Dropbox works) and run `Monastery.exe`. No installer, no admin rights, the VC++ runtime is included. `Docs/` lives next to the `.exe`, just as it lives next to the AppImage on Linux.
+- **Windows printing** uses the standard Windows print dialog and prints straight to the chosen printer; Linux keeps its CUPS/`lp` path unchanged.
+- **Windows-safe saves** — DOCX saves are flushed to disk and swapped in with an atomic NTFS replace; HTML/Markdown saves use the same atomic temp-file save as on Linux.
+- Build it yourself with `build-windows.cmd` (portable MSVC 2022, Qt 6.4.2, vcpkg for zlib/minizip/hunspell).
 
 ## What's new in 2.1.2
 

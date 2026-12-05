@@ -1,12 +1,14 @@
 # Monastery — Project Summary
 
-**Version:** 2.1.2 · **Last updated:** December 4, 2026
+**Version:** 2.1.3 · **Last updated:** December 5, 2026
 
 ## What it is
 
 A lean, portable Qt6/C++ word processor for prose and office documents. A `QWebEngineView` hosts an embedded `contenteditable` page (`editor.html`, compiled in via `resources.qrc`). It ships as a single AppImage that lives in Dropbox. Markdown, plain text and code belong in Techo, not here.
 
-## Current state (2.1.2)
+## Current state (2.1.3)
+
+- **Platforms:** Linux (AppImage) and Windows x64 (portable folder/zip, built with `build-windows.cmd`: portable MSVC 2022 + Qt 6.4.2 msvc2019_64 + vcpkg). Windows-specific code is behind `Q_OS_WIN`: printing via `QWebEngineView::print` to the `QPrintDialog` printer, DOCX flush with `_commit` and atomic `MoveFileExW`, no directory fsync.
 
 - **Formats:** HTML (native), DOCX read/write (`DocumentIo`), Markdown/TXT source view. All saves are atomic (temp file, fsync, rename, directory fsync), preserve symlinks and permissions, and refuse read-only targets.
 - **Editing:** B/I/U/strike, fonts and sizes, lists, checklists, alignment, page break, Normal/H1–H3 styles (per-block; skips lists and tables), tables with row/column ops and a colspan-aware grid, Find & Replace (cross-node and cross-paragraph text map, nbsp-aware, whitespace-safe).
@@ -14,7 +16,7 @@ A lean, portable Qt6/C++ word processor for prose and office documents. A `QWebE
 - **Find/Replace engine:** the text map is built in linear time and match positions are found by binary search; Replace All is one back-to-front pass that rewrites each text node once and adds one undo step (33k matches in a 3 MB book: about 0.5 s, was 7–8 s).
 - **Safety:** empty-HTML clobber guard, sidecar autosave for named docs, `Docs/Monastery_AutoSave.html` with restore prompt for untitled work, dirty tracking through a revision counter (`bumpRevision`).
 - **Themes:** Leather, WordPerfect 5.1, Matrix, IBM Amber, BushidOS Neon (follows the BushidOS GTK theme by default).
-- **Print:** Letter PDF, ink on white, optional CUPS/`lp`.
+- **Print:** Letter PDF, ink on white, optional CUPS/`lp` (Linux); Windows prints through the Qt print dialog.
 
 ## Key files
 

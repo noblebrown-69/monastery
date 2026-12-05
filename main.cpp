@@ -10,7 +10,7 @@
 #include "MonasteryFrame.h"
 
 #ifndef MONASTERY_VERSION
-#define MONASTERY_VERSION "2.1.2"
+#define MONASTERY_VERSION "2.1.3"
 #endif
 
 static int runHeadlessConvert(const QString &inPath, const QString &outPath)
